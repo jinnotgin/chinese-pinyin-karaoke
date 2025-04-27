@@ -329,7 +329,7 @@ async function streamProcessLyricsChunk(lyricsChunkText, apiKey, schema, abortSi
     3. No Tag: If no starting tag is found, set 'singerTag' to null. The entire line is the lyric content.
     4. Process Lyric Content:
        a. Create 'chars' array: For each character in the lyric content:
-          - If it's a Chinese character, rewrite it as Simplified Chinese character. (e.g. 龍 = 龙, 車 = 车, 繞 = 绕, 讓 = 让)
+          - If it's a Chinese character, rewrite it as Simplified Chinese character. (e.g. 愛 = 爱, 龍 = 龙, 車 = 车, 繞 = 绕, 讓 = 让, 講 = 讲)
           - If it's a non-Chinese character (letter, number, punctuation, symbol, emoji), use null.
        b. Create 'pinyins' array: Create a parallel array to 'chars'. For each corresponding character in the 'chars' array:
           - If it's a Chinese character, provide its Hanyu Pinyin with tone marks (e.g., "mā", "mǎ", "ma").
@@ -723,7 +723,6 @@ async function convertChineseLyrics(plainLyrics) {
 			} else {
 				console.log("Overall conversion process aborted.");
 				if (!errorMessage.value) {
-					errorMessage.value = "Conversion cancelled.";
 					// errorMessage.value = "Conversion cancelled."; // Keep commented unless needed
 				}
 				overallError = error; // Ensure overallError reflects abortion
@@ -1757,7 +1756,8 @@ button.history-remove-button:hover:not(:disabled) {
 }
 
 .lyrics-chinese .lyrics-line {
-	margin-bottom: 0.75em;
+	margin-bottom: 1em;
+	padding-bottom: 0.25em;
 	/* Spacing between lines */
 	display: flex;
 	flex-wrap: wrap;
@@ -1765,6 +1765,7 @@ button.history-remove-button:hover:not(:disabled) {
 	align-items: flex-start;
 	/* Align items to the top */
 	text-align: left;
+	border-bottom: dotted lightgrey; 
 	min-height: 2.8em;
 	/* Ensure enough height for char+pinyin */
 	position: relative;
