@@ -237,12 +237,14 @@ async function tryLocalConversion(plainLyrics) {
 					const result = pinyin.convertToPinyin(char, { toneType: 'symbol', type: 'string' });
 					// tiny-pinyin returns the original char if it can't convert
 					if (result !== char) {
-						pinyinResult = result;
+						// pinyinResult = result;
+						pinyinResult = String(result).toLowerCase();
 					} else {
 						// console.warn(`Tiny-pinyin couldn't convert character: '${char}'`);
 						// Keep original char, pinyinResult remains null
 					}
 				}
+				
 				// Push character and its pinyin (or null)
 				items.push({ char: char, pinyin: pinyinResult });
 			}
@@ -416,7 +418,6 @@ async function streamProcessLyricsChunk(lyricsChunkText, apiKey, schema, abortSi
           - If it's a Chinese character, rewrite it as Simplified Chinese character. (e.g. 愛 -> 爱, 龍 -> 龙, 車 -> 车, 繞 -> 绕, 讓 -> 让, 講 -> 讲).
           - If it's a non-Chinese character (letter, number, punctuation, symbol, emoji), preserve it exactly as it is in the input.
        b. Create 'pinyins' array: Create a parallel array to 'chars'. For each corresponding character in the 'chars' array:
-          - If it's a Chinese character, provide its Hanyu Pinyin with tone marks (e.g., "mā", "mǎ", "ma").
           - If it's a non-Chinese character (letter, number, punctuation, symbol, emoji), use null.
           - This array MUST have the exact same length as the 'chars' array.
     5. Line Structure: Maintain the original line structure FROM THE INPUT CHUNK. Each input line corresponds to one object in the output 'lines' array. An empty input line should result in an object with singerTag: null, chars: [], pinyins: []. Preserve whitespace characters within lines if they are part of the lyrics (excluding leading/trailing whitespace unless meaningful).
@@ -1776,7 +1777,6 @@ h3 {
 /* Search Results / History */
 .search-results,
 .search-history {
-	margin-top: 25px;
 	margin-bottom: 20px;
 	border-top: 1px solid var(--light-gray);
 	padding-top: 20px;
@@ -1893,7 +1893,6 @@ button.history-remove-button:hover:not(:disabled) {
 
 /* Lyrics Display */
 .lyrics-display {
-	margin-top: 25px;
 	margin-bottom: 20px;
 	/* Space before status */
 	border-top: 1px solid var(--light-gray);
@@ -2033,7 +2032,7 @@ button.history-remove-button:hover:not(:disabled) {
 	/* Align tag and char-pairs to top */
 	text-align: left;
 	/* Optional: Add subtle separator */
-	/* border-bottom: 1px dotted var(--light-gray); */
+	border-bottom: 2px dotted var(--light-gray);
 	min-height: 3.4em;
 	/* Adjust based on char+pinyin size + spacing */
 	position: relative;
@@ -2149,8 +2148,6 @@ button.history-remove-button:hover:not(:disabled) {
 	text-align: center;
 	font-size: var(--font-size-large);
 	color: var(--text-muted);
-	margin-top: 25px;
-	/* Space above message */
 	padding: 20px;
 	/* Add padding around message */
 	flex-grow: 1;
