@@ -31,7 +31,7 @@
 					type="button">✕</button>
 			</div>
 			<button @click="handleSearch" :disabled="isLoadingSearch || isLoadingGuess || !searchQuery">
-				<span v-if="isLoadingGuess">Checking Query...</span>
+				<span v-if="isLoadingGuess">Thinking...</span>
 				<span v-else-if="isLoadingSearch">Searching...</span>
 				<span v-else>Search</span>
 			</button>
@@ -41,14 +41,14 @@
 		<div v-if="isLoadingGuess || (isLoadingSearch && !isLoadingGuess) || guessedSearchQuery"
 			class="status-messages status-messages-top">
 			<!-- Search Guess Feedback -->
-			<div v-if="isLoadingGuess && !isLoadingSearch" class="loading">Checking query interpretation...</div>
+			<div v-if="isLoadingGuess && !isLoadingSearch" class="loading">Thinking...</div>
 			<div v-if="guessedSearchQuery && !isLoadingSearch && !isLoadingGuess" class="search-guess-feedback">
 				Showing results for "<b>{{ guessedSearchQuery }}</b>".
 				Search for "<button @click="searchOriginalQuery" class="link-button">{{ originalSearchQuery }}</button>"
 				instead?
 			</div>
 			<!-- LRCLib Search Loading (only if not guessing) -->
-			<div v-if="isLoadingSearch && !isLoadingGuess" class="loading">Searching LRCLIB...</div>
+			<div v-if="isLoadingSearch && !isLoadingGuess" class="loading">Searching lyrics database...</div>
 		</div>
 
 
@@ -183,7 +183,7 @@
 </template>
 
 <script setup>
-import { ref, onMounted, onUnmounted, watch, nextTick } from 'vue';
+import { ref, onMounted, onUnmounted, watch, nextTick, toRaw } from 'vue';
 import * as OpenCC from 'opencc-js'; // Ensure OpenCC is installed: npm install opencc-js
 import pinyin from 'tiny-pinyin';   // Ensure tiny-pinyin is installed: npm install tiny-pinyin
 
@@ -965,187 +965,231 @@ function searchOriginalQuery() {
 }
 
 async function selectSong(songResult, isInitialLoad = false) {
-	console.log('selectSong called for:', songResult.trackName);
+	console.log('selectSong called for:', songResult?.trackName ?? `ID ${songResult?.id}`, `isInitialLoad: ${isInitialLoad}`);
 
+	// --- Initial Checks and Abort ---
+	if (!songResult || songResult.id === undefined || songResult.id === null) {
+		console.error("selectSong called with invalid songResult:", songResult);
+		errorMessage.value = "Cannot select invalid song.";
+		return;
+	}
 	if (isLoadingLyrics.value || isLoadingConversion.value || isLoadingSearch.value || isLoadingGuess.value) {
 		console.warn('selectSong blocked by loading state.');
 		return;
 	}
-	// Prevent re-selecting the *exact same* song if already selected (unless forced by initial load)
 	if (!isInitialLoad && selectedSong.value?.id === songResult.id) {
 		console.warn('Duplicate song selection blocked.');
-		searchResults.value = []; // Hide results list if re-clicking current song
+		searchResults.value = [];
 		return;
 	}
+	abortCurrentOperation('New song selected or loaded');
 
-	abortCurrentOperation('New song selected');
-
+	// --- Reset State (Partial) ---
 	originalSearchQuery.value = '';
 	guessedSearchQuery.value = '';
 	noResultsFoundMessage.value = '';
-	searchResults.value = []; // Clear results list when selecting a song
+	searchResults.value = [];
+	errorMessage.value = ''; // Clear previous errors first
 
-	// Set selected song immediately for UI responsiveness
-	selectedSong.value = { ...songResult, instrumental: false }; // Assume not instrumental initially
+	// --- Set Selected Song ---
+	// Use isInstrumental from history if available, default to false
+	selectedSong.value = {
+		id: songResult.id,
+		trackName: songResult.trackName || "Loading...", // Provide defaults if fetching
+		artistName: songResult.artistName || "",
+		albumName: songResult.albumName || "",
+		duration: songResult.duration || 0,
+		instrumental: songResult.isInstrumental ?? false // Use history value
+	};
 	const songId = selectedSong.value.id;
 
-	// Update URL only if not initial load (loadSongFromUrl handles initial state)
+	// --- Update URL (Conditional) ---
+	// Use replaceState for initial load to avoid polluting back button history
+	// Use pushState for user-driven selection
 	if (!isInitialLoad) {
 		const url = new URL(window.location);
 		url.searchParams.set('song', String(songId));
 		url.searchParams.delete('q');
-		history.pushState({ song: songId }, '', url); // Update browser history
+		history.pushState({ song: songId }, '', url);
+	} else {
+		// Ensure URL reflects the loaded song ID during initial load or popstate
+		const url = new URL(window.location);
+		if (url.searchParams.get('song') !== String(songId)) {
+			url.searchParams.set('song', String(songId));
+			url.searchParams.delete('q');
+			history.replaceState({ song: songId }, '', url); // Use replaceState
+		}
 	}
 
-	// Reset lyrics and errors
+	// --- Reset Lyrics and Loading Flags ---
 	processedLyrics.value = null;
-	errorMessage.value = '';
-	isLoadingLyrics.value = true;
+	isLoadingLyrics.value = false; // Default to false, set true only if fetching
 	isLoadingConversion.value = false;
 	conversionProgress.value = '';
 
-	const controller = new AbortController();
-	currentAbortController.value = controller;
-	const signal = controller.signal;
+	// --- ***** CACHE CHECK ***** ---
+	let lyricsLoadedFromCache = false;
+	const hasCachedLyrics = songResult.processedLyricsData && !selectedSong.value.instrumental;
+	const isCachedInstrumental = songResult.hasOwnProperty('isInstrumental') && selectedSong.value.instrumental; // Explicit check if instrumental status is from cache
 
-	try {
-		const lyricsData = await getLyrics(songId, signal);
-
-		if (signal.aborted || lyricsData?.aborted) {
-			throw new DOMException('Aborted', 'AbortError');
+	if (hasCachedLyrics) {
+		console.log(`Attempting to load lyrics for song ${songId} from history cache.`);
+		try {
+			processedLyrics.value = structuredClone(toRaw(songResult.processedLyricsData));
+			lyricsLoadedFromCache = true;
+			// Move item to top of history
+			const index = searchHistory.value.findIndex(item => item.id === songId);
+			if (index > -1) {
+				const itemToMove = searchHistory.value.splice(index, 1)[0];
+				searchHistory.value.unshift(itemToMove); // Watcher saves history
+			}
+			console.log(`Successfully loaded lyrics for song ${songId} from cache.`);
+		} catch (e) {
+			console.error("Failed to clone lyrics from history cache:", e);
+			processedLyrics.value = null; // Reset on error
+			errorMessage.value = "Error loading lyrics from cache. Refetching...";
+			// Allow fall-through to fetch
 		}
-
-		isLoadingLyrics.value = false;
-
-		if (lyricsData === null) {
-			throw new Error(errorMessage.value || "Failed to retrieve lyrics data.");
+	} else if (isCachedInstrumental) {
+		console.log(`Song ${songId} identified as instrumental from history/initial data. No fetch needed.`);
+		processedLyrics.value = null; // Ensure lyrics are null
+		lyricsLoadedFromCache = true; // Mark as "loaded" since no fetch is required
+		// Move item to top of history
+		const index = searchHistory.value.findIndex(item => item.id === songId);
+		if (index > -1) {
+			const itemToMove = searchHistory.value.splice(index, 1)[0];
+			searchHistory.value.unshift(itemToMove); // Watcher saves history
 		}
+	}
 
-		// Update selected song details ONLY IF the currently selected song matches the fetched ID
-		// This prevents race conditions if the user clicks another song quickly
-		if (selectedSong.value && selectedSong.value.id === songId) {
+	// --- Fetch ONLY if not loaded from cache ---
+	if (!lyricsLoadedFromCache) {
+		console.log(`Lyrics for song ${songId} not in cache or fetch needed. Fetching...`);
+		isLoadingLyrics.value = true; // Set loading flag *only* when fetching
+
+		const controller = new AbortController();
+		currentAbortController.value = controller;
+		const signal = controller.signal;
+
+		try {
+			const lyricsData = await getLyrics(songId, signal);
+
+			if (signal.aborted || lyricsData?.aborted) {
+				throw new DOMException('Aborted', 'AbortError');
+			}
+
+			isLoadingLyrics.value = false; // Fetch complete
+
+			if (lyricsData === null) {
+				throw new Error(errorMessage.value || "Failed to retrieve lyrics data.");
+			}
+
+			// --- Update Song Details & Process Lyrics (Post-Fetch) ---
+			// Check if selection changed *during* the fetch
+			if (selectedSong.value?.id !== songId) {
+				console.warn("Selection changed during lyrics fetch. Discarding fetched data.");
+				return;
+			}
+
+			// Update selected song details with potentially newer info from API
 			selectedSong.value = {
-				...selectedSong.value, // Keep the initially set data
-				// Update with fetched details (could be slightly different if history was stale)
+				...selectedSong.value, // Keep ID and potentially cached duration/album
 				trackName: lyricsData.trackName || selectedSong.value.trackName,
 				artistName: lyricsData.artistName || selectedSong.value.artistName,
 				albumName: lyricsData.albumName || selectedSong.value.albumName,
 				duration: lyricsData.duration || selectedSong.value.duration,
-				instrumental: lyricsData.instrumental || false
+				instrumental: lyricsData.instrumental || false // Update instrumental status from API
 			};
-		} else {
-			console.warn("Fetched lyrics data for a song that is no longer selected. Discarding.");
-			return; // Exit if selection changed
-		}
 
+			const currentSongIsInstrumental = selectedSong.value.instrumental;
 
-		// --- Process Lyrics ---
-		const currentSongIsInstrumental = selectedSong.value.instrumental;
+			if (currentSongIsInstrumental) {
+				console.log("Track is instrumental (post-fetch):", selectedSong.value.trackName);
+				processedLyrics.value = null;
+				addToHistory(selectedSong.value, true); // Add/update history as instrumental
 
-		if (currentSongIsInstrumental) {
-			console.log("Track is instrumental:", selectedSong.value.trackName);
-			processedLyrics.value = null;
-			addToHistory(selectedSong.value, true);
+			} else if (lyricsData.plainLyrics) {
+				const plainLyrics = lyricsData.plainLyrics;
+				const isChinese = CHINESE_REGEX.test(plainLyrics);
 
-		} else if (lyricsData.plainLyrics) {
-			const plainLyrics = lyricsData.plainLyrics;
-			const isChinese = CHINESE_REGEX.test(plainLyrics);
+				if (isChinese) {
+					isLoadingConversion.value = true;
+					conversionProgress.value = '(Attempting local conversion...)';
+					await nextTick();
+					let localResult = null;
+					try { localResult = await tryLocalConversion(plainLyrics); }
+					catch (localErr) { if (localErr.name === 'AbortError') throw localErr; else localResult = null; }
 
-			if (isChinese) {
-				isLoadingConversion.value = true;
-				conversionProgress.value = '(Attempting local conversion...)';
-				errorMessage.value = ''; await nextTick();
-				let localResult = null;
-				try { localResult = await tryLocalConversion(plainLyrics); }
-				catch (localErr) { if (localErr.name === 'AbortError') throw localErr; else localResult = null; }
+					if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+					if (selectedSong.value?.id !== songId) { /* check again */ return; }
 
-				if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
-
-				if (selectedSong.value?.id !== songId) { // Re-check selection
-					console.warn("Selection changed during local conversion. Aborting.");
-					return;
-				}
-
-				if (localResult) {
-					console.log("Using successfully processed local lyrics.");
-					processedLyrics.value = localResult;
-					isLoadingConversion.value = false;
-					conversionProgress.value = '(Local processing complete)';
-					addToHistory(selectedSong.value, false, processedLyrics.value);
-
-				} else {
-					console.log("Local conversion failed or N/A, falling back to Gemini API.");
-					conversionProgress.value = '(Using cloud conversion...)'; await nextTick();
-					if (!searchHistory.value.some(item => item.id === songId)) {
-						addToHistory(selectedSong.value, false, null); // Add basic history entry now
+					if (localResult) {
+						processedLyrics.value = localResult;
+						isLoadingConversion.value = false;
+						conversionProgress.value = '(Local processing complete)';
+						addToHistory(selectedSong.value, false, processedLyrics.value);
+					} else {
+						conversionProgress.value = '(Using cloud conversion...)'; await nextTick();
+						if (!searchHistory.value.some(item => item.id === songId)) {
+							addToHistory(selectedSong.value, false, null); // Add basic history entry now
+						}
+						await convertChineseLyricsViaGemini(plainLyrics); // Uses same signal, watcher updates history
 					}
-					await convertChineseLyricsViaGemini(plainLyrics); // Uses same signal
-					// History updated by watcher
+				} else {
+					if (selectedSong.value?.id !== songId) { /* check again */ return; }
+					processedLyrics.value = { isChinese: false, lines: plainLyrics.split('\n').map(line => ({ items: [], singerTag: null, originalText: line })) };
+					addToHistory(selectedSong.value, false, processedLyrics.value);
 				}
-
 			} else {
-				if (selectedSong.value?.id !== songId) { // Re-check selection
-					console.warn("Selection changed before processing non-Chinese lyrics. Aborting.");
-					return;
-				}
-				console.log("Lyrics detected as non-Chinese.");
-				processedLyrics.value = { isChinese: false, lines: plainLyrics.split('\n').map(line => ({ items: [], singerTag: null, originalText: line })) };
-				addToHistory(selectedSong.value, false, processedLyrics.value);
+				if (selectedSong.value?.id !== songId) { /* check again */ return; }
+				console.log("No plain lyrics text found (post-fetch):", selectedSong.value.trackName);
+				processedLyrics.value = null;
+				errorMessage.value = 'Lyrics text not found for this song.';
+				addToHistory(selectedSong.value, false); // Add to history as having no lyrics
 			}
 
-		} else {
-			if (selectedSong.value?.id !== songId) { // Re-check selection
-				console.warn("Selection changed before handling 'no lyrics found'. Aborting.");
-				return;
-			}
-			console.log("No plain lyrics text found for:", selectedSong.value.trackName);
-			processedLyrics.value = null;
-			errorMessage.value = 'Lyrics text not found for this song.';
-			addToHistory(selectedSong.value, false);
-		}
-
-	} catch (error) {
-		if (error.name !== 'AbortError') {
-			console.error("Error during song selection processing:", error);
-			// Only show error if the failed song is still the selected one
-			if (selectedSong.value?.id === songId) {
-				errorMessage.value = `Error selecting song: ${error.message}`;
-				// Add to history even on error, but without lyrics
-				if (!searchHistory.value.some(item => item.id === songId)) {
-					addToHistory(selectedSong.value, selectedSong.value?.instrumental ?? false);
+		} catch (error) {
+			if (error.name !== 'AbortError') {
+				console.error("Error during song selection fetch/processing:", error);
+				if (selectedSong.value?.id === songId) { // Only show error if still selected
+					errorMessage.value = `Error selecting song: ${error.message}`;
+					// Add basic history entry if it failed fetch and isn't in history
+					if (!searchHistory.value.some(item => item.id === songId)) {
+						addToHistory(selectedSong.value, selectedSong.value.instrumental);
+					}
+					selectedSong.value = null; // Clear selection on error
+					const url = new URL(window.location); url.searchParams.delete('song'); history.replaceState(null, '', url);
 				}
-				selectedSong.value = null; // Clear selection on error
-				// Clear URL state on error
-				const url = new URL(window.location);
-				url.searchParams.delete('song');
-				history.replaceState(null, '', url); // Use replaceState to avoid polluting history
+			} else {
+				console.log("Song selection fetch/process aborted.");
+				if (selectedSong.value?.id === songId) { selectedSong.value = null; } // Clear if aborted for this song
 			}
-		} else {
-			console.log("Song selection process aborted.");
-			// Clear selection if aborted only if it matches the aborted song ID
-			if (selectedSong.value?.id === songId) {
-				selectedSong.value = null;
-			}
-		}
-		// Reset loading states only if the error/abort corresponds to the current selected song context
-		if (selectedSong.value?.id === songId || !selectedSong.value) {
-			isLoadingLyrics.value = false;
-			isLoadingConversion.value = false;
-			conversionProgress.value = '';
-			if (error.name === 'AbortError') processedLyrics.value = null;
-		}
-	} finally {
-		// Clean up controller if it belongs to this operation
-		if (currentAbortController.value && currentAbortController.value.signal === signal) {
-			currentAbortController.value = null;
-			// Ensure loading states are clear if this op finished normally for the song
-			if (selectedSong.value?.id === songId) {
+			// Reset loading flags only if the error/abort corresponds to the current context
+			if (selectedSong.value?.id === songId || !selectedSong.value) {
 				isLoadingLyrics.value = false;
-				// Conversion loading is managed by its own process
+				isLoadingConversion.value = false;
+				conversionProgress.value = '';
+				if (error.name === 'AbortError') processedLyrics.value = null;
+			}
+		} finally {
+			// Clean up controller if it belongs to this operation
+			if (currentAbortController.value && currentAbortController.value.signal === signal) {
+				currentAbortController.value = null;
+				// Ensure loading states are clear if this op finished normally for the song
+				if (selectedSong.value?.id === songId) {
+					isLoadingLyrics.value = false;
+				}
 			}
 		}
+	} else {
+		// If loaded from cache, just ensure flags are correct and scroll (optional)
+		console.log(`Finished loading song ${songId} from cache.`);
+		isLoadingLyrics.value = false;
+		isLoadingConversion.value = false;
+		await nextTick(); // Allow DOM update
+		// scrollToTop(); // Optional: scroll to top when loading from cache too
 	}
-}
+} // End selectSong
 
 async function refreshLyrics() {
 	// Same implementation as before, adapted slightly for state checks
@@ -1204,7 +1248,7 @@ async function refreshLyrics() {
 			addToHistory(selectedSong.value, true);
 
 		} else if (lyricsData.plainLyrics) {
-			const plainLyrics = lyricsData.plainLyrics;
+			const plainLyrics = lyricsData.plainLyrics.trim();
 			const isChinese = CHINESE_REGEX.test(plainLyrics);
 
 			if (isChinese) {
@@ -1381,7 +1425,7 @@ function selectFromHistory(historyItem) {
 
 	try {
 		processedLyrics.value = historyItem.processedLyricsData
-			? structuredClone(historyItem.processedLyricsData)
+			? structuredClone(toRaw(historyItem.processedLyricsData))
 			: null;
 	} catch (e) {
 		console.warn("structuredClone failed for history item, using JSON fallback.", e);
@@ -1442,7 +1486,6 @@ function formatDuration(seconds) {
 }
 
 function addToHistory(songData, isInstrumental, lyrics = null) {
-	// Same implementation as before...
 	if (!songData || songData.id === undefined || songData.id === null) {
 		console.warn("Attempted to add invalid song stub to history:", songData);
 		return;
@@ -1451,7 +1494,7 @@ function addToHistory(songData, isInstrumental, lyrics = null) {
 	if (existingIndex > -1) searchHistory.value.splice(existingIndex, 1);
 	let lyricsToStore = null;
 	if (lyrics && !isInstrumental) {
-		try { lyricsToStore = structuredClone(lyrics); }
+		try { lyricsToStore = structuredClone(toRaw(lyrics)); }
 		catch (e) {
 			console.warn("structuredClone failed history add, JSON fallback.", e);
 			try { lyricsToStore = JSON.parse(JSON.stringify(lyrics)); }
@@ -1704,7 +1747,7 @@ watch([isLoadingConversion, errorMessage, processedLyrics, selectedSong], ([load
 				conversionProgress.value?.toLowerCase().includes('(error');
 
 			if (!currentIsInstrumental && lyrics && lyrics.lines && lyrics.lines.length > 0 && !criticalErrorOccurred) {
-				try { lyricsToStore = structuredClone(lyrics); success = true; }
+				try { lyricsToStore = structuredClone(toRaw(lyrics)); success = true; }
 				catch (cloneError) {
 					console.warn("structuredClone failed history watcher, JSON fallback.", cloneError);
 					try { lyricsToStore = JSON.parse(JSON.stringify(lyrics)); success = true; }
@@ -1712,7 +1755,7 @@ watch([isLoadingConversion, errorMessage, processedLyrics, selectedSong], ([load
 				}
 			} else { lyricsToStore = null; } // Null if instrumental, no lyrics, or critical error
 
-			const updatedEntry = { ...searchHistory.value[historyIndex], processedLyricsData: lyricsToStore, isInstrumental: currentIsInstrumental };
+			const updatedEntry = { ...toRaw(searchHistory.value[historyIndex]), processedLyricsData: lyricsToStore, isInstrumental: currentIsInstrumental };
 
 			// Update only if data actually changed
 			try {
@@ -1814,21 +1857,19 @@ h3 {
 	text-align: center;
 	color: var(--text-color);
 	margin-top: 0;
+	margin-bottom: 0.5em;
 }
 
 h1 {
 	font-size: var(--font-size-xxl);
-	margin-bottom: 0.7em;
 }
 
 h2 {
 	font-size: var(--font-size-xl);
-	margin-bottom: 0.6em;
 }
 
 h3 {
 	font-size: var(--font-size-large);
-	margin-bottom: 0.5em;
 	font-weight: normal;
 	color: var(--text-muted);
 }
@@ -2211,6 +2252,7 @@ button.history-remove-button:hover:not(:disabled) {
 .lyrics-display h3,
 .lyrics-display span em {
 	text-align: left;
+	margin-bottom: 0.2em;
 	margin-right: 0;
 	margin-left: 0;
 	flex-shrink: 0;
@@ -2219,14 +2261,12 @@ button.history-remove-button:hover:not(:disabled) {
 }
 
 .lyrics-display h2 {
-	margin-bottom: 0.2em;
 	font-size: var(--font-size-xl);
 	line-height: 1.3;
 }
 
 .lyrics-display h3 {
 	margin-top: 0;
-	margin-bottom: 0.5em;
 	color: var(--text-muted);
 	font-weight: normal;
 	font-size: var(--font-size-large);
