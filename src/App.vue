@@ -24,13 +24,13 @@
 		<div class="search-section">
 			<!-- ADDED: Wrapper for input and clear button -->
 			<div class="search-input-wrapper">
-				<input type="text" v-model="searchQuery" @keyup.enter="handleSearch"
+				<input type="text" v-model="searchQuery" @keyup.enter="handleUserTriggerSearch"
 					placeholder="Search song (e.g., 月亮代表我的心, yue liang dai biao wo de xin, Teresa Teng)" ref="searchInput" />
 				<!-- ADDED: Clear Button -->
 				<button v-if="searchQuery" @click="clearSearchQuery" class="clear-search-button" title="Clear search"
 					type="button">✕</button>
 			</div>
-			<button @click="handleSearch" :disabled="isLoadingSearch || isLoadingGuess || !searchQuery">
+			<button @click="handleUserTriggerSearch" :disabled="isLoadingSearch || isLoadingGuess || !searchQuery">
 				<span v-if="isLoadingGuess">Thinking...</span>
 				<span v-else-if="isLoadingSearch">Searching...</span>
 				<span v-else>Search</span>
@@ -38,7 +38,7 @@
 		</div>
 
 		<!-- Status Messages Below Search (Guessing/Searching) -->
-		<div v-if="isLoadingGuess || (isLoadingSearch && !isLoadingGuess) || guessedSearchQuery"
+		<div v-if="(isLoadingGuess || (isLoadingSearch && !isLoadingGuess) || guessedSearchQuery) && !selectedSong"
 			class="status-messages status-messages-top">
 			<!-- Search Guess Feedback -->
 			<div v-if="isLoadingGuess && !isLoadingSearch" class="loading">Thinking...</div>
@@ -873,7 +873,11 @@ async function convertChineseLyricsViaGemini(plainLyrics) {
 }
 
 // --- Event Handlers & Routing ---
-async function handleSearch() {
+async function handleUserTriggerSearch() {
+	return await handleSearch();
+}
+
+async function handleSearch(skipGuessing = false) {
 	const currentQuery = searchQuery.value.trim();
 	if (!currentQuery) return;
 
@@ -897,7 +901,7 @@ async function handleSearch() {
 		isLoadingGuess.value = true; // Assume guess might happen initially
 		await nextTick(); // Allow UI update
 
-		if (CHINESE_REGEX.test(currentQuery)) {
+		if (skipGuessing || CHINESE_REGEX.test(currentQuery)) {
 			isLoadingGuess.value = false; // No guessing for Chinese input
 			console.log("Query contains Chinese characters. Converting to Traditional for search.");
 			try {
@@ -1007,7 +1011,7 @@ function searchOriginalQuery() {
 		noResultsFoundMessage.value = '';
 		// Update lastSearchedQuery immediately before triggering search
 		// lastSearchedQuery.value = originalQueryVal; // Let handleSearch set it
-		handleSearch(); // Trigger new search
+		handleSearch(true); // Trigger new search
 	}
 }
 
@@ -1433,7 +1437,7 @@ function goBackToSearch() {
 
 	// 6. Optional: Scroll to the top of the page after navigating back.
 	nextTick(() => {
-		scrollToTop();
+		scrollToTop(false);
 	});
 }
 
@@ -1498,6 +1502,10 @@ function selectFromHistory(historyItem) {
 		searchHistory.value.unshift(itemToMove);
 		// Watcher saves history
 	}
+
+	nextTick(() => {
+		scrollToTop(false);
+	});
 }
 
 function removeHistoryItem(index) {
@@ -1516,8 +1524,8 @@ function clearHistory() {
 	// No URL change needed here
 }
 
-function scrollToTop() {
-	window.scrollTo({ top: 0, behavior: 'smooth' });
+function scrollToTop(smooth = true) {
+	window.scrollTo({ top: 0, behavior: smooth ? 'smooth' : 'instant' });
 }
 
 // --- Helper Functions ---
