@@ -31,7 +31,8 @@
 			<h2>Search Results:</h2>
 			<ul>
 				<li v-for="result in searchResults" :key="result.id">
-					<button @click="selectSong(result)" :disabled="isLoadingLyrics || isLoadingConversion">
+					<!-- Button disabled state only depends on loading now -->
+					<button @click="selectSong(result)" :disabled="isLoadingLyrics || isLoadingConversion || isLoadingSearch">
 						{{ result.trackName }} - {{ result.artistName }} ({{ formatDuration(result.duration) }})
 					</button>
 				</li>
@@ -40,12 +41,13 @@
 
 		<!-- Selected Song & Lyrics -->
 		<div v-if="selectedSong" class="lyrics-display">
-			<button @click="goBackToSearch" class="back-button">← Back to Search</button>
+			<button @click="goBackToSearch" class="back-button">← Back to Search Results</button>
 			<h2>{{ selectedSong.trackName }}</h2>
 			<h3>{{ selectedSong.artistName }}</h3>
 			<p><em>{{ selectedSong.albumName }} ({{ formatDuration(selectedSong.duration) }})</em></p>
 
-			<div v-if="processedLyrics" class="lyrics-content">
+			<!-- Display logic based on processedLyrics and instrumental flag -->
+			<div v-if="processedLyrics && processedLyrics.lines && processedLyrics.lines.length > 0" class="lyrics-content">
 				<!-- Render Chinese Lyrics with Pinyin -->
 				<div v-if="processedLyrics.isChinese" class="lyrics-chinese">
 					<div v-for="(line, lineIndex) in processedLyrics.lines" :key="`line-${lineIndex}`" class="lyrics-line">
@@ -57,10 +59,8 @@
 				</div>
 				<!-- Render English/Other Lyrics -->
 				<div v-else class="lyrics-plain">
-					<p v-for="(line, index) in processedLyrics.lines" :key="`line-${index}`" v-html="line || ' '"></p>
-					<!-- v-html used cautiously here assuming LRCLIB synced lyrics format like [00:00.00]Text is safe,
-                but only rendering plain text lines is safer. Using plain text lines directly. -->
-					<!-- <p v-for="(line, index) in processedLyrics.lines" :key="`line-${index}`">{{ line || ' ' }}</p> -->
+					<!-- Ensure line is treated as plain text -->
+					<p v-for="(line, index) in processedLyrics.lines" :key="`line-${index}`">{{ line || ' ' }}</p>
 				</div>
 			</div>
 			<div v-else-if="selectedSong.instrumental">
@@ -82,7 +82,7 @@
 					</button>
 				</li>
 			</ul>
-			<button @click="clearHistory" v-if="searchHistory.length > 0">Clear History</button>
+			<button @click="clearHistory" v-if="searchHistory.length > 0" class="clear-history-button">Clear History</button>
 		</div>
 
 	</div>
@@ -95,9 +95,9 @@ import { ref, onMounted, watch } from 'vue';
 const geminiApiKey = ref('');
 const searchQuery = ref('');
 const searchResults = ref([]);
-const selectedSong = ref(null); // Stores the full track info once selected
-const processedLyrics = ref(null); // { isChinese: boolean, lines: string[] | Array<{char: string, pinyin: string | null}[]> }
-const searchHistory = ref([]); // Stores past selected songs { id, trackName, artistName, albumName, duration }
+const selectedSong = ref(null); // Stores the full track info once selected + instrumental flag
+const processedLyrics = ref(null); // { isChinese: boolean, lines: string[] | Array<{char: string, pinyin: string | null}[]> } | null
+const searchHistory = ref([]); // Stores past selected songs { id, trackName, ..., processedLyricsData: object | null, isInstrumental: boolean }
 
 const isLoadingSearch = ref(false);
 const isLoadingLyrics = ref(false);
@@ -106,10 +106,9 @@ const errorMessage = ref('');
 
 // --- Constants ---
 const LRCLIB_BASE_URL = 'https://lrclib.net';
-const GEMINI_API_URL = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent';
-// const USER_AGENT = 'VueKaraokeApp/1.0 (Client-Side Demo)'; // Recommended by LRCLIB
+const GEMINI_API_URL = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent'; // Use Gemini 2.0 Flash model
 const CHINESE_REGEX = /[\u4E00-\u9FFF]/; // Basic check for CJK Unified Ideographs
-const MAX_HISTORY = 10; // Max number of history items
+const MAX_HISTORY = 50; // Max number of history items
 
 // --- API Functions ---
 
@@ -117,15 +116,13 @@ async function searchSongs(query) {
 	if (!query) return;
 	isLoadingSearch.value = true;
 	errorMessage.value = '';
-	searchResults.value = []; // Clear previous results
-	selectedSong.value = null; // Clear selected song
-	processedLyrics.value = null; // Clear lyrics
+	searchResults.value = [];
+	selectedSong.value = null;
+	processedLyrics.value = null;
 
 	try {
 		const url = `${LRCLIB_BASE_URL}/api/search?q=${encodeURIComponent(query)}`;
-		const response = await fetch(url, {
-			// headers: { 'User-Agent': USER_AGENT }    // face CORS issue if provided
-		});
+		const response = await fetch(url);
 		if (!response.ok) {
 			throw new Error(`LRCLIB search failed: ${response.statusText}`);
 		}
@@ -143,54 +140,40 @@ async function searchSongs(query) {
 }
 
 async function getLyrics(songId) {
-	isLoadingLyrics.value = true;
+	// No need for isLoadingLyrics here as it's handled by selectSong
 	errorMessage.value = '';
-	processedLyrics.value = null; // Clear previous lyrics
 
 	try {
 		const url = `${LRCLIB_BASE_URL}/api/get/${songId}`;
-		const response = await fetch(url, {
-			// headers: { 'User-Agent': USER_AGENT }    // face CORS issue if provided
-		});
+		const response = await fetch(url);
 
 		if (response.status === 404) {
-			errorMessage.value = 'Lyrics not found in LRCLIB database for this exact track version.';
-			selectedSong.value.plainLyrics = ''; // Mark as not found
-			selectedSong.value.syncedLyrics = '';
-			return null; // Indicate lyrics not found
+			console.warn(`Lyrics not found in LRCLIB for ID: ${songId}`);
+			return { plainLyrics: null, syncedLyrics: null, instrumental: false }; // Indicate not found explicitly
 		}
 		if (!response.ok) {
 			throw new Error(`LRCLIB get failed: ${response.statusText}`);
 		}
 
 		const data = await response.json();
-		// Store raw lyrics temporarily in selectedSong to pass to conversion if needed
-		selectedSong.value.plainLyrics = data.plainLyrics;
-		selectedSong.value.syncedLyrics = data.syncedLyrics; // Keep synced for potential future use
-		selectedSong.value.instrumental = data.instrumental;
-
-		return data; // Return the fetched data
+		return data; // Return the fetched data { plainLyrics, syncedLyrics, instrumental }
 
 	} catch (error) {
 		console.error('Error getting lyrics:', error);
 		errorMessage.value = `Error fetching lyrics: ${error.message}`;
 		return null; // Indicate error
-	} finally {
-		isLoadingLyrics.value = false;
 	}
 }
 
 async function convertChineseLyrics(plainLyrics) {
 	if (!geminiApiKey.value) {
 		errorMessage.value = "Please enter your Gemini API Key to process Chinese lyrics.";
-		// Return structure indicating plain text, as conversion isn't possible
 		return {
 			isChinese: false,
 			lines: plainLyrics ? plainLyrics.split('\n') : []
 		};
 	}
 	if (!plainLyrics || !CHINESE_REGEX.test(plainLyrics)) {
-		// Not Chinese or empty, return structure indicating plain text
 		return {
 			isChinese: false,
 			lines: plainLyrics ? plainLyrics.split('\n') : []
@@ -200,8 +183,7 @@ async function convertChineseLyrics(plainLyrics) {
 	isLoadingConversion.value = true;
 	errorMessage.value = '';
 
-	// --- Define the NEW, more compact JSON output structure for Gemini ---
-	const schema = {
+	const schema = { /* ... (Schema remains the same) ... */
 		type: "OBJECT",
 		properties: {
 			lines: {
@@ -228,8 +210,6 @@ async function convertChineseLyrics(plainLyrics) {
 		},
 		required: ["lines"]
 	};
-
-	// --- Construct the UPDATED Prompt ---
 	const prompt = `
     Analyze the following song lyrics line by line.
     For each line:
@@ -256,13 +236,9 @@ async function convertChineseLyrics(plainLyrics) {
 			body: JSON.stringify({
 				contents: [{ parts: [{ text: prompt }] }],
 				generationConfig: {
-					// Ensure we explicitly ask for JSON output format.
-					// This is preferred over relying solely on schema for some models/versions.
 					response_mime_type: "application/json",
-					// Provide the schema for stricter adherence
 					response_schema: schema,
-					// Optional: Lower temperature might help with structured output accuracy
-					// temperature: 0.2
+					// temperature: 0.2 // Optional: Lower temp might improve consistency
 				}
 			}),
 		});
@@ -270,81 +246,78 @@ async function convertChineseLyrics(plainLyrics) {
 		if (!response.ok) {
 			let errorBody = await response.text();
 			try {
-				// Try parsing as JSON, as Google API errors often are
 				const errorJson = JSON.parse(errorBody);
 				errorBody = errorJson.error?.message || errorBody;
-			} catch (e) { /* Ignore if not JSON */ }
+			} catch (e) { /* Ignore */ }
 			throw new Error(`Gemini API error: ${response.status} ${response.statusText} - ${errorBody}`);
 		}
 
 		const data = await response.json();
 
-		// Validate presence of candidates and content parts
-		if (!data.candidates || !Array.isArray(data.candidates) || data.candidates.length === 0) {
-			throw new Error("Gemini response is missing 'candidates' array.");
-		}
-		const candidate = data.candidates[0];
-		if (!candidate.content || !candidate.content.parts || !Array.isArray(candidate.content.parts) || candidate.content.parts.length === 0) {
-			throw new Error("Gemini response candidate is missing 'content' or 'parts'.");
-		}
-		// Assuming the JSON schema forces the output to be in the text part
-		const responseText = candidate.content.parts[0].text;
-		if (typeof responseText !== 'string') {
-			throw new Error("Gemini response did not contain the expected text part for JSON output.");
+		if (!data.candidates?.[0]?.content?.parts?.[0]?.text) {
+			// Try to get error from finishReason/safetyRatings if available
+			const finishReason = data.candidates?.[0]?.finishReason;
+			const safetyRatings = data.candidates?.[0]?.safetyRatings;
+			let extraErrorInfo = '';
+			if (finishReason && finishReason !== 'STOP') {
+				extraErrorInfo += ` Finish Reason: ${finishReason}.`;
+			}
+			if (safetyRatings?.some(r => r.blocked)) {
+				extraErrorInfo += ` Blocked by Safety Settings.`;
+			}
+			if (data.promptFeedback?.blockReason) {
+				extraErrorInfo += ` Prompt Blocked: ${data.promptFeedback.blockReason}.`;
+			}
+			throw new Error(`Gemini response is missing expected content.${extraErrorInfo}`);
 		}
 
-		// Parse the JSON string from the response
+		const responseText = data.candidates[0].content.parts[0].text;
 		let parsedResult;
 		try {
 			parsedResult = JSON.parse(responseText);
 		} catch (parseError) {
 			console.error("Failed to parse Gemini JSON response:", responseText);
-			throw new Error(`Failed to parse Gemini response: ${parseError.message}. Check Gemini console/output.`);
+			throw new Error(`Failed to parse Gemini response: ${parseError.message}. Raw response: ${responseText}`);
 		}
 
-
-		// --- Validate and Transform the Parsed Data ---
 		if (!parsedResult || !Array.isArray(parsedResult.lines)) {
 			throw new Error("Gemini JSON response did not match the expected schema structure (missing 'lines' array).");
 		}
 
-		// Transform the parallel arrays back into the structure the template expects
 		const transformedLines = parsedResult.lines.map((lineData, lineIndex) => {
-			// Basic validation for each line object
 			if (!lineData || typeof lineData !== 'object' || !Array.isArray(lineData.chars) || !Array.isArray(lineData.pinyins)) {
 				console.warn(`Invalid line structure at index ${lineIndex}:`, lineData);
-				// Return an empty line or handle as appropriate, preventing crash
 				return [];
 			}
 
-			// Check for length mismatch - crucial for zipping
 			if (lineData.chars.length !== lineData.pinyins.length) {
-				console.warn(`Mismatched lengths for chars (${lineData.chars.length}) and pinyins (${lineData.pinyins.length}) at line index ${lineIndex}. Truncating to shorter length. Line data:`, lineData);
-				// Attempt recovery by truncating to the minimum length
-				const minLength = Math.min(lineData.chars.length, lineData.pinyins.length);
-				return lineData.chars.slice(0, minLength).map((char, charIndex) => ({
-					char: typeof char === 'string' ? char : '?', // Ensure char is string
-					pinyin: (lineData.pinyins[charIndex] === null || typeof lineData.pinyins[charIndex] === 'string') ? lineData.pinyins[charIndex] : null // Ensure pinyin is string or null
+				console.warn(`Mismatched lengths for chars (${lineData.chars.length}) and pinyins (${lineData.pinyins.length}) at line index ${lineIndex}. Attempting to pad/truncate. Line data:`, lineData);
+				// Basic recovery: pad shorter array with nulls or truncate longer one
+				const maxLength = Math.max(lineData.chars.length, lineData.pinyins.length);
+				const chars = lineData.chars.concat(Array(maxLength - lineData.chars.length).fill('?')).slice(0, maxLength);
+				const pinyins = lineData.pinyins.concat(Array(maxLength - lineData.pinyins.length).fill(null)).slice(0, maxLength);
+
+				return chars.map((char, charIndex) => ({
+					char: typeof char === 'string' ? char : '?',
+					pinyin: (pinyins[charIndex] === null || typeof pinyins[charIndex] === 'string') ? pinyins[charIndex] : null
 				}));
 			}
 
-			// Zip the arrays together into the {char, pinyin} object format
 			return lineData.chars.map((char, charIndex) => ({
-				char: typeof char === 'string' ? char : '?', // Ensure char is string
-				pinyin: (lineData.pinyins[charIndex] === null || typeof lineData.pinyins[charIndex] === 'string') ? lineData.pinyins[charIndex] : null // Ensure pinyin is string or null
+				char: typeof char === 'string' ? char : '?',
+				pinyin: (lineData.pinyins[charIndex] === null || typeof lineData.pinyins[charIndex] === 'string') ? lineData.pinyins[charIndex] : null
 			}));
 		});
 
-
 		return {
 			isChinese: true,
-			lines: transformedLines // Use the transformed data for the template
+			lines: transformedLines
 		};
 
 	} catch (error) {
 		console.error('Error converting lyrics:', error);
 		errorMessage.value = `Error converting lyrics: ${error.message}`;
-		// Fallback to plain lyrics display if conversion fails
+		// Fallback remains the same
 		return {
 			isChinese: false,
 			lines: plainLyrics.split('\n')
@@ -354,132 +327,196 @@ async function convertChineseLyrics(plainLyrics) {
 	}
 }
 
-
-
 // --- Event Handlers ---
 
 function handleSearch() {
-	searchResults.value = []; // Clear results immediately for better UX
+	searchResults.value = [];
 	searchSongs(searchQuery.value);
 }
 
 async function selectSong(songResult) {
-	// Don't re-fetch if it's already selected and lyrics are processed
-	if (selectedSong.value?.id === songResult.id && processedLyrics.value) {
-		searchResults.value = []; // Hide search results
-		return;
+	// Check if already selected AND processed data is available
+	// Note: We don't check processedLyrics.value here because it's cleared before calling
+	if (selectedSong.value?.id === songResult.id) {
+		searchResults.value = []; // Still hide results
+		return; // Avoid re-processing if clicking the same result twice quickly
 	}
 
-	selectedSong.value = { ...songResult }; // Select the song (make a copy)
-	searchResults.value = []; // Clear search results view
-	processedLyrics.value = null; // Clear old lyrics
+	// Reset state for the new selection
+	selectedSong.value = { ...songResult, instrumental: false }; // Initial assumption
+	searchResults.value = [];
+	processedLyrics.value = null;
+	errorMessage.value = ''; // Clear previous errors
 
-	// Add to history (if not already the most recent)
-	addToHistory(songResult);
+	// Set loading state for lyric fetching
+	isLoadingLyrics.value = true;
 
-	// Fetch the full lyrics data (needed for plainLyrics)
+	// Fetch the lyrics data (plainLyrics, syncedLyrics, instrumental)
 	const lyricsData = await getLyrics(songResult.id);
+	isLoadingLyrics.value = false; // Turn off lyric loading indicator
 
-	if (lyricsData && !lyricsData.instrumental && lyricsData.plainLyrics) {
-		// Process lyrics (convert if Chinese, otherwise structure plainly)
-		const processed = await convertChineseLyrics(lyricsData.plainLyrics);
-		processedLyrics.value = processed;
-	} else if (lyricsData && lyricsData.instrumental) {
-		// Handle instrumental track explicitly
-		processedLyrics.value = null; // Ensure no lyrics are displayed
-		// selectedSong.value.instrumental is already set true by getLyrics
+	let finalProcessedLyrics = null;
+	let isInstrumental = false;
+
+	if (lyricsData) {
+		isInstrumental = lyricsData.instrumental;
+		selectedSong.value.instrumental = isInstrumental; // Update selected song state
+
+		if (isInstrumental) {
+			console.log("Track is instrumental:", songResult.trackName);
+			finalProcessedLyrics = null; // Explicitly null for instrumental
+		} else if (lyricsData.plainLyrics) {
+			// Process lyrics only if not instrumental and lyrics exist
+			finalProcessedLyrics = await convertChineseLyrics(lyricsData.plainLyrics);
+		} else {
+			console.log("No plain lyrics found for:", songResult.trackName);
+			finalProcessedLyrics = null; // Explicitly null if no lyrics found
+			errorMessage.value = 'Lyrics not found for this song.' // Set specific message
+		}
 	} else {
-		// Handle cases where lyricsData is null (error) or empty
-		// Error message is likely already set by getLyrics or convertChineseLyrics
-		processedLyrics.value = null;
+		// getLyrics itself encountered an error, message is already set
+		finalProcessedLyrics = null;
 	}
+
+	// Update the main reactive ref for display
+	processedLyrics.value = finalProcessedLyrics;
+
+	// Add to history AFTER processing is complete (or determined unnecessary)
+	addToHistory(songResult, finalProcessedLyrics, isInstrumental);
 }
 
 function goBackToSearch() {
 	selectedSong.value = null;
 	processedLyrics.value = null;
-	errorMessage.value = ''; // Clear errors when going back
-	// Optionally trigger a new search if the query is still there
-	// if(searchQuery.value) handleSearch();
+	errorMessage.value = '';
+	// Don't clear search results here, user might want to select another result
+	// If searchQuery is present, the previous search results should still be in searchResults.value
+	// If user wants new results, they will type and search again.
 }
 
 function selectFromHistory(historyItem) {
-	searchQuery.value = `${historyItem.trackName} ${historyItem.artistName}`; // Optional: update search bar
-	selectSong(historyItem); // Select directly using the stored data
+	console.log("Selecting from history:", historyItem.trackName);
+
+	// Prevent selection if other operations are ongoing
+	if (isLoadingLyrics.value || isLoadingConversion.value || isLoadingSearch.value) {
+		return;
+	}
+
+	// Set the selected song using history data
+	selectedSong.value = {
+		id: historyItem.id,
+		trackName: historyItem.trackName,
+		artistName: historyItem.artistName,
+		albumName: historyItem.albumName,
+		duration: historyItem.duration,
+		instrumental: historyItem.isInstrumental // Use stored instrumental flag
+	};
+
+	// Set the processed lyrics directly from history data
+	processedLyrics.value = historyItem.processedLyricsData; // This can be null
+
+	// Clear search results and errors
+	searchResults.value = [];
+	errorMessage.value = '';
+
+	// Update history order: Move the selected item to the front
+	const index = searchHistory.value.findIndex(item => item.id === historyItem.id);
+	if (index > -1) {
+		const itemToMove = searchHistory.value.splice(index, 1)[0];
+		searchHistory.value.unshift(itemToMove); // Add to the beginning
+	}
 }
 
 function clearHistory() {
 	searchHistory.value = [];
+	// localStorage will be updated by the watcher
 }
 
 
 // --- Helper Functions ---
 
 function formatDuration(seconds) {
+	if (typeof seconds !== 'number' || isNaN(seconds) || seconds < 0) return '0:00';
 	const minutes = Math.floor(seconds / 60);
-	const remainingSeconds = seconds % 60;
+	const remainingSeconds = Math.floor(seconds % 60); // Ensure integer seconds
 	return `${minutes}:${remainingSeconds.toString().padStart(2, '0')}`;
 }
 
-function addToHistory(song) {
-	// Avoid duplicates at the beginning
+// Modified addToHistory to accept processed data
+function addToHistory(song, processedData, isInstrumental) {
 	const existingIndex = searchHistory.value.findIndex(item => item.id === song.id);
-	if (existingIndex === 0) return; // Already the most recent item
 
-	// Remove if exists elsewhere
-	if (existingIndex > 0) {
+	// Remove if exists elsewhere (we'll add the potentially updated one to the front)
+	if (existingIndex > -1) {
 		searchHistory.value.splice(existingIndex, 1);
 	}
 
-	// Add to the beginning
-	searchHistory.value.unshift({
+	// Create the new history entry with processed data
+	const historyEntry = {
 		id: song.id,
 		trackName: song.trackName,
 		artistName: song.artistName,
 		albumName: song.albumName,
-		duration: song.duration
-	});
+		duration: song.duration,
+		processedLyricsData: processedData, // Store the processed lyrics object (or null)
+		isInstrumental: isInstrumental       // Store the instrumental flag
+	};
+
+	// Add to the beginning
+	searchHistory.value.unshift(historyEntry);
 
 	// Limit history size
 	if (searchHistory.value.length > MAX_HISTORY) {
 		searchHistory.value.pop();
 	}
+	// localStorage update is handled by the watcher
 }
 
 
 // --- Lifecycle & Persistence ---
 
 onMounted(() => {
-	// Load API key from localStorage
 	const storedKey = localStorage.getItem('geminiApiKey');
 	if (storedKey) {
 		geminiApiKey.value = storedKey;
 	}
-	// Load search history from localStorage
 	const storedHistory = localStorage.getItem('karaokeSearchHistory');
 	if (storedHistory) {
 		try {
-			searchHistory.value = JSON.parse(storedHistory);
+			// Ensure loaded history conforms to the expected structure
+			const parsedHistory = JSON.parse(storedHistory);
+			if (Array.isArray(parsedHistory)) {
+				// Basic validation: check if items have an 'id'
+				searchHistory.value = parsedHistory.filter(item => item && typeof item.id !== 'undefined');
+			} else {
+				searchHistory.value = [];
+			}
 		} catch (e) {
 			console.error("Failed to parse search history", e);
-			searchHistory.value = []; // Reset if corrupted
+			searchHistory.value = [];
+			localStorage.removeItem('karaokeSearchHistory'); // Clear corrupted data
 		}
 	}
 });
 
-// Watch for changes in API key and save to localStorage
 watch(geminiApiKey, (newKey) => {
 	localStorage.setItem('geminiApiKey', newKey);
 });
 
-// Watch for changes in search history and save to localStorage
+// Watch searchHistory and save to localStorage (deep watch is important)
 watch(searchHistory, (newHistory) => {
-	localStorage.setItem('karaokeSearchHistory', JSON.stringify(newHistory));
-}, { deep: true }); // Use deep watcher for array changes
+	try {
+		localStorage.setItem('karaokeSearchHistory', JSON.stringify(newHistory));
+	} catch (e) {
+		console.error("Failed to save search history to localStorage:", e);
+		// Handle potential storage quota errors etc.
+	}
+}, { deep: true });
 
 </script>
 
 <style>
+/* ... (styles remain largely the same) ... */
 .karaoke-app {
 	font-family: sans-serif;
 	max-width: 800px;
@@ -501,7 +538,7 @@ h3 {
 .api-key-section {
 	margin-bottom: 20px;
 	background-color: #fff0f0;
-	padding: 10px;
+	padding: 15px;
 	border: 1px solid #fcc;
 	border-radius: 4px;
 }
@@ -516,12 +553,14 @@ h3 {
 	border: 1px solid #ccc;
 	border-radius: 4px;
 	min-width: 300px;
+	margin-right: 10px;
+	/* Spacing */
 }
 
 .api-key-notice {
-	font-size: 0.8em;
+	font-size: 0.85em;
 	color: #555;
-	margin-top: 5px;
+	margin-top: 8px;
 }
 
 /* Search */
@@ -535,6 +574,7 @@ h3 {
 	padding: 10px;
 	border: 1px solid #ccc;
 	border-radius: 4px 0 0 4px;
+	font-size: 1em;
 }
 
 .search-section button {
@@ -545,6 +585,7 @@ h3 {
 	border-radius: 0 4px 4px 0;
 	cursor: pointer;
 	transition: background-color 0.2s;
+	font-size: 1em;
 }
 
 .search-section button:hover:not(:disabled) {
@@ -563,6 +604,9 @@ h3 {
 	padding: 15px;
 	color: #555;
 	font-style: italic;
+	background-color: #eef;
+	border-radius: 4px;
+	margin-bottom: 15px;
 }
 
 .error {
@@ -578,10 +622,15 @@ h3 {
 /* Search Results / History */
 .search-results,
 .search-history {
-	margin-top: 20px;
+	margin-top: 25px;
 	margin-bottom: 20px;
 	border-top: 1px solid #eee;
-	padding-top: 15px;
+	padding-top: 20px;
+}
+
+.search-results h2,
+.search-history h2 {
+	margin-bottom: 15px;
 }
 
 .search-results ul,
@@ -596,7 +645,8 @@ h3 {
 }
 
 .search-results button,
-.search-history button {
+.search-history button:not(.clear-history-button) {
+	/* Style history item buttons like results */
 	background: none;
 	border: none;
 	color: #007bff;
@@ -605,11 +655,17 @@ h3 {
 	padding: 5px;
 	text-align: left;
 	font-size: 1em;
+	display: block;
+	/* Make buttons take full width */
+	width: 100%;
+	border-radius: 3px;
 }
 
 .search-results button:hover:not(:disabled),
-.search-history button:hover:not(:disabled) {
+.search-history button:not(.clear-history-button):hover:not(:disabled) {
 	color: #0056b3;
+	background-color: #e9ecef;
+	/* Subtle hover */
 }
 
 .search-results button:disabled,
@@ -617,22 +673,39 @@ h3 {
 	color: #999;
 	text-decoration: none;
 	cursor: not-allowed;
+	background-color: transparent;
+	/* No hover effect when disabled */
 }
 
-.search-history button:last-of-type {
-	/* Clear History button */
+
+.clear-history-button {
+	/* Specific style for Clear History */
+	background: none;
+	border: none;
 	color: #dc3545;
+	/* Red color */
 	text-decoration: underline;
-	margin-top: 10px;
-	display: block;
+	cursor: pointer;
+	padding: 8px 5px;
+	text-align: left;
+	font-size: 0.9em;
+	margin-top: 15px;
+	/* Space above clear button */
+	display: inline-block;
+	/* Don't take full width */
+	width: auto;
+}
+
+.clear-history-button:hover {
+	color: #a71d2a;
 }
 
 
 /* Lyrics Display */
 .lyrics-display {
-	margin-top: 20px;
+	margin-top: 25px;
 	border-top: 1px solid #eee;
-	padding-top: 15px;
+	padding-top: 20px;
 	position: relative;
 	/* For back button positioning */
 }
@@ -641,101 +714,124 @@ h3 {
 .lyrics-display h3,
 .lyrics-display p {
 	text-align: left;
+	/* Align song info left */
 }
 
 .lyrics-display h2 {
 	margin-bottom: 0;
+	font-size: 1.8em;
 }
 
 .lyrics-display h3 {
-	margin-top: 0;
+	margin-top: 5px;
 	margin-bottom: 5px;
 	color: #555;
+	font-weight: normal;
+	font-size: 1.3em;
 }
 
 .lyrics-display p em {
 	color: #777;
 	font-size: 0.9em;
+	display: block;
+	margin-bottom: 20px;
+	/* Space before lyrics content */
 }
 
 .back-button {
-	position: absolute;
-	top: 15px;
-	right: 0;
+	/* position: absolute;
+	top: 20px;
+	right: 0; */
+	/* Changed positioning to be less intrusive */
+	display: inline-block;
+	margin-bottom: 15px;
 	background: #eee;
 	border: 1px solid #ccc;
-	padding: 5px 10px;
+	padding: 6px 12px;
 	border-radius: 4px;
 	cursor: pointer;
+	font-size: 0.9em;
+	color: #333;
 }
 
 .back-button:hover {
 	background: #ddd;
+	border-color: #bbb;
 }
 
 
 .lyrics-content {
-	margin-top: 20px;
+	margin-top: 15px;
+	/* Reduced top margin as space is below song info */
 	line-height: 1.8;
-	/* More spacing for readability */
-	font-size: 1.2em;
-	/* Larger font for lyrics */
+	font-size: 1.25em;
+	/* Slightly larger lyrics */
 	background: #fff;
-	padding: 15px;
+	padding: 20px;
+	/* More padding */
 	border-radius: 4px;
-	box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+	box-shadow: 0 2px 4px rgba(0, 0, 0, 0.08);
 	white-space: pre-wrap;
-	/* Preserve line breaks from plain text */
+	/* Preserve line breaks for plain text */
+	text-align: center;
+	/* Center the lines */
 }
 
 .lyrics-plain p {
-	margin-bottom: 0.5em;
-	/* Spacing between plain text lines */
+	margin-bottom: 0.6em;
 }
 
 .lyrics-chinese .lyrics-line {
-	margin-bottom: 1.5em;
-	/* More space between Chinese lines */
+	margin-bottom: 1.8em;
+	/* Increased space between Chinese lines */
 	display: flex;
-	/* Arrange characters horizontally */
 	flex-wrap: wrap;
-	/* Allow wrapping within a line */
+	align-items: flex-start;
+	/* Align tops of pairs */
 }
 
 .char-pinyin-pair {
 	display: inline-flex;
-	/* Use inline-flex for inline behavior */
 	flex-direction: column;
-	/* Stack pinyin on top of char */
 	align-items: center;
-	/* Center pinyin over char */
-	margin-right: 0.5em;
-	/* Spacing between characters */
-	margin-bottom: 0.5em;
-	/* Spacing if line wraps */
-	min-width: 1.2em;
-	/* Ensure some space even for punctuation */
+	margin: 0 0.3em 0.6em 0.3em;
+	/* Adjusted horizontal/vertical margin */
+	min-width: 1.3em;
+	/* Ensure consistent spacing */
 	text-align: center;
 	vertical-align: top;
-	/* Align pairs based on the top (pinyin) */
 }
 
 .pinyin {
 	font-size: 0.6em;
-	/* Smaller font for pinyin */
-	color: #666;
-	height: 1em;
-	/* Reserve space even if no pinyin */
+	color: #555;
+	/* Darker pinyin */
+	height: 1.1em;
+	/* Reserve space */
 	line-height: 1;
 	display: block;
-	/* Take up its own line in the flex column */
+	font-family: inherit;
+	/* Use main font */
+	margin-bottom: 2px;
+	/* Tiny space between pinyin/char */
+	white-space: nowrap;
+	/* Prevent pinyin wrapping */
 }
 
 .char {
 	font-size: 1em;
-	/* Base size for the character */
 	line-height: 1.2;
 	display: block;
-	/* Take up its own line in the flex column */
+	color: #111;
+	/* Darker char */
+}
+
+/* Style for instrumental/no lyrics messages */
+.lyrics-display>p>i {
+	display: block;
+	text-align: center;
+	font-size: 1.1em;
+	color: #666;
+	margin-top: 25px;
 }
 </style>
