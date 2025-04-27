@@ -23,7 +23,7 @@
 
 		<!-- Loading / Error Messages -->
 		<div v-if="isLoadingLyrics" class="loading">Loading lyrics...</div>
-		<!-- Updated loading message for batching -->
+		<!-- Updated loading message for streaming -->
 		<div v-if="isLoadingConversion" class="loading">
 			Converting lyrics... {{ conversionProgress }}
 		</div>
@@ -42,8 +42,6 @@
 		</div>
 
 		<!-- Selected Song & Lyrics -->
-		<!-- v-if="selectedSong && (processedLyrics || selectedSong.instrumental)" -->
-		<!-- More robust check: Show if a song is selected AND EITHER lyrics ARE processed OR it's known to be instrumental -->
 		<div
 			v-if="selectedSong && ((processedLyrics && processedLyrics.lines) || selectedSong.instrumental || isLoadingConversion || isLoadingLyrics)"
 			class="lyrics-display">
@@ -53,7 +51,6 @@
 			<p><em>{{ selectedSong.albumName }} ({{ formatDuration(selectedSong.duration) }})</em></p>
 
 			<!-- Display logic based on processedLyrics and instrumental flag -->
-			<!-- Check specifically if lines exist and have content, or if loading -->
 			<div v-if="processedLyrics && processedLyrics.lines && processedLyrics.lines.length > 0" class="lyrics-content">
 
 				<!-- Render Chinese Lyrics with Pinyin AND Singer Tags -->
@@ -67,11 +64,12 @@
 						<!-- Iterate over character/pinyin pairs -->
 						<span v-for="(item, itemIndex) in line.items" :key="`item-${lineIndex}-${itemIndex}`"
 							class="char-pinyin-pair">
-							<span class="pinyin">{{ item.pinyin || ' ' }}</span>
+							<span class="pinyin">{{ item.pinyin || ' ' }}</span> <!-- Non-breaking space for empty -->
 							<span class="char">{{ item.char }}</span>
 						</span>
 						<!-- Handle empty lines properly -->
-						<span v-if="!line.singerTag && line.items.length === 0" class="char-pinyin-pair">
+						<span v-if="!line.singerTag && line.items.length === 0 && line.originalText === ''"
+							class="char-pinyin-pair">
 							<span class="pinyin"> </span>
 							<span class="char"> </span>
 						</span>
@@ -82,7 +80,8 @@
 				<div v-else class="lyrics-plain">
 					<!-- Ensure originalText exists before rendering -->
 					<p v-for="(line, index) in processedLyrics.lines" :key="`plain-line-${index}`">
-						{{ line.originalText || ' ' }}
+						<!-- Render original text, use non-breaking space for empty lines -->
+						{{ (line.originalText != null && line.originalText !== '') ? line.originalText : ' ' }}
 					</p>
 				</div>
 			</div>
@@ -91,7 +90,9 @@
 				<p><i>(Instrumental)</i></p>
 			</div>
 			<!-- Only show no lyrics if NOT loading conversion/lyrics and not instrumental -->
-			<div v-else-if="!isLoadingLyrics && !isLoadingConversion && !selectedSong.instrumental">
+			<div
+				v-else-if="!isLoadingLyrics && !isLoadingConversion && !selectedSong.instrumental && (!processedLyrics || processedLyrics.lines.length === 0)">
+				<!-- Adjusted condition -->
 				<p><i>No lyrics found or available for processing.</i></p>
 			</div>
 			<!-- Loading message is handled globally above -->
@@ -116,41 +117,41 @@
 </template>
 
 <script setup>
-import { ref, onMounted, watch, nextTick } from 'vue'; // Import nextTick if needed for DOM updates
+import { ref, onMounted, watch, nextTick } from 'vue';
 
 // --- Reactive State ---
 const geminiApiKey = ref('');
 const searchQuery = ref('');
 const searchResults = ref([]);
 const selectedSong = ref(null);
-// Initialize processedLyrics to null, it will be structured later
+// Initialize processedLyrics: { isChinese: boolean, lines: Array<{ singerTag: string|null, items: Array<{ char: string, pinyin: string|null }>, originalText?: string }> }
 const processedLyrics = ref(null);
 const searchHistory = ref([]);
 
 const isLoadingSearch = ref(false);
 const isLoadingLyrics = ref(false);
 const isLoadingConversion = ref(false);
-const conversionProgress = ref(''); // For batch progress feedback
+const conversionProgress = ref(''); // For streaming progress feedback
 const errorMessage = ref('');
 
 // --- Constants ---
 const LRCLIB_BASE_URL = 'https://lrclib.net';
-const GEMINI_API_URL_STREAMING = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:streamGenerateContent';
-
-
-const CHINESE_REGEX = /[\u4E00-\u9FFF\u3400-\u4DBF]/; // Expanded range slightly for less common CJK chars
+const GEMINI_API_URL_STREAMING = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash-latest:streamGenerateContent'; // Updated to recommended flash model
+const CHINESE_REGEX = /[\u4E00-\u9FFF\u3400-\u4DBF]/;
 const MAX_HISTORY = 50;
-const LYRICS_BATCH_SIZE = 25; // Reduced batch size slightly, might help with complex prompts/schema
+const API_INPUT_CHUNK_SIZE = 20; // Number of lines to send per API call
 
-// Gemini JSON Schema (no changes needed)
+
+// Gemini JSON Schema (Ensure it matches the prompt instructions exactly)
 const GEMINI_LYRICS_SCHEMA = {
-	type: "OBJECT", properties: { lines: { type: "ARRAY", description: "An array where each element represents a line from the original lyrics.", items: { type: "OBJECT", description: "Represents a single line with its singer tag (if any), characters, and corresponding pinyin.", properties: { singerTag: { type: "STRING", nullable: true, description: "The identified singer/speaker tag (e.g., '[MALE]', '[DUET]', '[John]') found at the beginning of the line, including brackets. Should be null if no such tag is detected at the very start of the line." }, chars: { type: "ARRAY", description: "An array of single characters (Simplified Chinese or original non-Chinese) for the *lyric portion* of the line (excluding the singer tag). Convert Traditional Chinese to Simplified Chinese.", items: { type: "STRING" } }, pinyins: { type: "ARRAY", description: "An array of Hanyu Pinyin strings corresponding to the characters in the 'chars' array. Use null for non-Chinese characters. This array MUST have the same length as the 'chars' array.", items: { type: "STRING", nullable: true } } }, required: ["singerTag", "chars", "pinyins"] } } }, required: ["lines"]
+	type: "OBJECT", properties: { lines: { type: "ARRAY", description: "An array where each element represents a line from the original lyrics chunk.", items: { type: "OBJECT", description: "Represents a single line with its singer tag (if any), characters, and corresponding pinyin.", properties: { singerTag: { type: "STRING", nullable: true, description: "The identified singer/speaker tag (e.g., '[MALE]', '[DUET]', '[John]:') found EXACTLY at the beginning of the line, including brackets and any trailing colon. Should be null if no such tag is detected at the very start." }, chars: { type: "ARRAY", description: "An array of single characters (Simplified Chinese or original non-Chinese) for the *lyric portion* of the line (excluding the singer tag). Preserve original case for non-Chinese. Each element must be a single character string.", items: { type: "STRING" } }, pinyins: { type: "ARRAY", description: "An array of Hanyu Pinyin strings (with tone marks) corresponding to the characters in the 'chars' array. Use null for non-Chinese characters or punctuation/symbols. This array MUST have the same length as the 'chars' array.", items: { type: "STRING", nullable: true } } }, required: ["singerTag", "chars", "pinyins"] } } }, required: ["lines"]
 };
 
 
 // --- API Functions ---
 
 async function searchSongs(query) {
+	// ... (keep existing searchSongs function)
 	if (!query) return;
 	isLoadingSearch.value = true;
 	errorMessage.value = '';
@@ -178,6 +179,7 @@ async function searchSongs(query) {
 }
 
 async function getLyrics(songId) {
+	// ... (keep existing getLyrics function)
 	errorMessage.value = '';
 	try {
 		const url = `${LRCLIB_BASE_URL}/api/get/${songId}`;
@@ -199,55 +201,106 @@ async function getLyrics(songId) {
 	}
 }
 
-// --- Helper function to process a SINGLE BATCH of lyrics via Gemini ---
-async function _processLyricsBatch(batchLyricsText, apiKey, schema) {
-	// (Simplified Chinese refinement in prompt)
-	if (!batchLyricsText || !batchLyricsText.trim()) {
-		console.log("Skipping empty batch.");
-		return []; // Return empty lines for an empty batch
+
+// --- Helper Function to Transform Raw Gemini Line Data ---
+function transformRawLineData(lineData, originalLineText = "??") {
+	// Robust check for expected structure
+	if (!lineData || typeof lineData !== 'object' || !Array.isArray(lineData.chars) || !Array.isArray(lineData.pinyins) || typeof lineData.singerTag === 'undefined') {
+		console.warn(`Invalid line structure received from API:`, lineData, `Original line approx: "${originalLineText}"`);
+		// Return a fallback structure representing the original text unprocessed
+		return { items: [], singerTag: null, originalText: `[Invalid API Data] ${originalLineText}` };
 	}
 
+	console.log(lineData)
+
+	const singerTag = lineData.singerTag === "" || lineData.singerTag === undefined ? null : lineData.singerTag;
+
+	// Ensure arrays have matching lengths, padding if necessary (shouldn't happen with schema enforcement)
+	const maxLength = Math.max(lineData.chars.length, lineData.pinyins.length);
+	if (lineData.chars.length !== lineData.pinyins.length) {
+		console.warn(`Mismatched lengths. Chars: ${lineData.chars.length}, Pinyins: ${lineData.pinyins.length}. Padding/truncating. Orig: "${originalLineText}"`, lineData);
+	}
+
+	const items = [];
+	for (let i = 0; i < maxLength; i++) {
+		const char = (i < lineData.chars.length && typeof lineData.chars[i] === 'string') ? lineData.chars[i] : '?';
+		// Ensure pinyin is string or null
+		const pinyin = (i < lineData.pinyins.length && (typeof lineData.pinyins[i] === 'string' || lineData.pinyins[i] === null)) ? lineData.pinyins[i] : null;
+		items.push({ char, pinyin });
+	}
+
+	// Also store the original text from the input chunk for potential fallback rendering or debugging
+	// Note: This 'originalText' is the text *after* potentially stripping a tag, matching 'chars'
+	const reconstructedOriginal = lineData.chars.join('');
+
+	// Handle genuinely empty lines (after tag removal)
+	if (!singerTag && items.length === 0 && reconstructedOriginal.trim() === "") {
+		// Return structure that renders as empty line in template
+		return { items: [], singerTag: null, originalText: "" };
+	}
+
+	// Return the structured line, including the reconstructed original lyric part
+	return { items, singerTag, originalText: reconstructedOriginal };
+}
+
+
+// --- MODIFIED: Stream Processing Function (Processes ONE chunk) ---
+async function streamProcessLyricsChunk(lyricsChunkText, apiKey, schema, onLinesReceived, onError, onComplete) {
+	if (!lyricsChunkText || !lyricsChunkText.trim()) {
+		console.log("Skipping empty lyrics chunk for streaming.");
+		onComplete(); // Signal completion immediately for this empty chunk
+		return;
+	}
+	// console.log("Starting streamProcessLyricsChunk for text:", lyricsChunkText.substring(0, 100) + "..."); // Log start
+
 	let accumulatedJsonText = '';
-	// --- Refined Prompt ---
+	let lastProcessedLineIndex = -1; // Track the index within this *chunk*
+	let fullResponseReceived = false;
+	let finalError = null; // Store error to report at the end
+	let processedLineCount = 0; // Count lines yielded via callback for this chunk
+
+	// Use the refined prompt - applied to the chunk
 	const prompt = `
-    Analyze the following song lyrics line by line. Your output MUST be ONLY the JSON object matching the schema.
-    For each line:
-    1. Identify Tag: Check if the line starts EXACTLY with a tag enclosed in square brackets (e.g., '[MALE]:', '[DUET]', '[背景]').
-    2. Extract Tag: If a starting tag is found, extract it fully (including brackets) into 'singerTag'. The rest of the line is the lyric content.
+    Analyze the following chunk of song lyrics line by line. Your output MUST be ONLY the JSON object matching the schema.
+    For each line in this chunk:
+    1. Identify Tag: Check if the line starts EXACTLY with a tag enclosed in square brackets (e.g., '[MALE]:', '[DUET]', '[背景]'). It might include a colon.
+    2. Extract Tag: If a starting tag is found, extract it fully (including brackets and any trailing colon) into 'singerTag'. The rest of the line is the lyric content.
     3. No Tag: If no starting tag is found, set 'singerTag' to null. The entire line is the lyric content.
     4. Process Lyric Content:
        a. Create 'chars' array: For each character in the lyric content:
-          - If it's a Traditional Chinese character, CONVERT it to its Simplified Chinese equivalent.
-          - If it's already Simplified Chinese or a non-Chinese character (like English, punctuation, number), keep it as is.
-          - Each element MUST be a single character string.
+          - If it's a Chinese character, rewrite it as Simplified Chinese.
+          - If it's a non-Chinese character (like English letter, punctuation, number, symbol, emoji), keep it as is. Preserve original case for non-Chinese.
+          - Each element MUST be a single character string. Handle multi-byte characters correctly.
        b. Create 'pinyins' array: Create a parallel array to 'chars'. For each corresponding character in the 'chars' array:
-          - If it's a (now Simplified) Chinese character, provide its Hanyu Pinyin with tone marks (e.g., "mā", "mǎ", "ma").
-          - If it's a non-Chinese character, use null.
+          - If it's a Chinese character, provide its Hanyu Pinyin with tone marks (e.g., "mā", "mǎ", "ma").
+          - If it's a non-Chinese character (letter, number, punctuation, symbol, emoji), use null.
           - This array MUST have the exact same length as the 'chars' array.
-    5. Line Structure: Maintain the original line structure. Each input line corresponds to one object in the output 'lines' array. An empty input line should result in an object with singerTag: null, chars: [], pinyins: [].
-    6. Strict JSON Output: Respond ONLY with the JSON object conforming to the provided schema. Do not include explanations, markdown formatting (like \`\`\`json), or any text outside the JSON structure.
+    5. Line Structure: Maintain the original line structure FROM THE INPUT CHUNK. Each input line corresponds to one object in the output 'lines' array. An empty input line should result in an object with singerTag: null, chars: [], pinyins: []. Preserve whitespace characters within lines if they are part of the lyrics (excluding leading/trailing whitespace unless meaningful).
+    6. Strict JSON Output: Respond ONLY with the JSON object conforming to the provided schema. Do not include explanations, markdown formatting (like \`\`\`json), or any text outside the JSON structure. Ensure the final output is a single, valid JSON object containing the 'lines' array for this chunk.
 
     Schema: ${JSON.stringify(schema)}
 
-    Lyrics Batch:
+    Lyrics Chunk:
     ---
-    ${batchLyricsText}
+    ${lyricsChunkText}
     ---
     `;
-	// --- End Refined Prompt ---
 
 	try {
 		const requestBody = {
 			contents: [{ parts: [{ text: prompt }] }],
 			generationConfig: {
 				response_mime_type: "application/json",
-				response_schema: schema,
-				// temperature: 0.2 // Slightly lower temp might improve consistency
-			}
+				// response_schema: schema, // Keep schema in prompt, not strict config for more flexibility if needed
+			},
+			safetySettings: [ // Example: Relax safety slightly if needed, adjust carefully
+				{ category: "HARM_CATEGORY_HARASSMENT", threshold: "BLOCK_MEDIUM_AND_ABOVE" },
+				{ category: "HARM_CATEGORY_HATE_SPEECH", threshold: "BLOCK_MEDIUM_AND_ABOVE" },
+				{ category: "HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold: "BLOCK_MEDIUM_AND_ABOVE" },
+				{ category: "HARM_CATEGORY_DANGEROUS_CONTENT", threshold: "BLOCK_MEDIUM_AND_ABOVE" },
+			]
 		};
-		// Ensure API Key is included correctly
 		const requestUrl = `${GEMINI_API_URL_STREAMING}?key=${apiKey}&alt=sse`;
-
 
 		const response = await fetch(requestUrl, {
 			method: 'POST',
@@ -255,287 +308,410 @@ async function _processLyricsBatch(batchLyricsText, apiKey, schema) {
 			body: JSON.stringify(requestBody),
 		});
 
-		// Improved Error Handling
+		// Basic fetch error handling
 		if (!response.ok) {
-			let errorBodyText = await response.text(); // Read body regardless of type
+			let errorBodyText = await response.text();
 			console.error("Gemini Fetch Error Response Body:", errorBodyText);
 			let errorMessage = `Gemini API error (${response.status} ${response.statusText})`;
 			try {
-				// Try parsing as JSON, Google errors often are
 				const errorJson = JSON.parse(errorBodyText);
 				errorMessage += `: ${errorJson.error?.message || 'Unknown error structure'}`;
-				if (errorJson.error?.details) {
-					console.error("Gemini Error Details:", errorJson.error.details);
-				}
-			} catch (e) {
-				// If not JSON, use the raw text
-				errorMessage += ` - ${errorBodyText}`;
-			}
-			// Check for specific API key errors
-			if (response.status === 400 && errorBodyText.includes("API key not valid")) {
+			} catch (e) { /* ignore json parse error */ }
+			if (response.status === 400 && errorBodyText.includes("API_KEY_INVALID")) {
 				throw new Error(`Invalid Gemini API Key. Please check your key. Server message: ${errorMessage}`);
 			}
-			if (response.status === 403) {
-				throw new Error(`Permission denied. Ensure your API key is enabled for the Gemini API. Server message: ${errorMessage}`);
+			if (response.status === 403) { // Permissions
+				throw new Error(`Permission denied. Ensure the Gemini API is enabled for your key and project. Server message: ${errorMessage}`);
+			}
+			if (response.status === 429) { // Rate limiting
+				throw new Error(`Rate limit exceeded. Please wait and try again. Server message: ${errorMessage}`);
+			}
+			// Catch potential schema/prompt errors signaled by 400
+			if (response.status === 400) {
+				errorMessage = `Gemini API Bad Request (${response.status}): Check prompt or data. ${errorMessage}`;
+				if (errorBodyText.includes("schema is invalid")) {
+					errorMessage += " (Possible Schema Issue)";
+				} else if (errorBodyText.includes("prompt is invalid")) {
+					errorMessage += " (Possible Prompt Issue)";
+				}
 			}
 			throw new Error(errorMessage);
 		}
 
-
-		if (!response.body) throw new Error("Response body is null (Batch)");
+		if (!response.body) throw new Error("Response body is null (Streaming)");
 
 		const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
 		let done = false;
 		let currentBuffer = '';
-		let chunkIndex = 0; // Keep track of chunks for debugging
 
+		// console.log("Starting stream reading loop for chunk...");
 		while (!done) {
 			const { value, done: streamDone } = await reader.read();
 			done = streamDone;
-			if (done) break;
 
 			if (value) {
-				// console.log(`Raw Chunk ${chunkIndex}:`, value); // Debug: log raw chunk
 				currentBuffer += value;
 				let lines = currentBuffer.split('\n');
-				let processedLinesCount = 0;
+				let processedSSELinesCount = 0; // How many SSE 'data:' lines processed in this loop iteration
 
-				for (let i = 0; i < lines.length - 1; i++) { // Process all but the last (potentially incomplete) line
+				for (let i = 0; i < lines.length - 1; i++) { // Process all complete lines
 					const line = lines[i].trim();
-					processedLinesCount++;
+					processedSSELinesCount++;
 					if (line.startsWith('data:')) {
 						const jsonDataChunk = line.substring(5).trim();
-						// console.log(`SSE Data ${chunkIndex}-${i}:`, jsonDataChunk); // Debug: log SSE data part
-						if (!jsonDataChunk) continue; // Skip empty data lines
+						if (!jsonDataChunk) continue;
 
 						try {
 							const chunkData = JSON.parse(jsonDataChunk);
-							// Accumulate text content from parts
 							const textContent = chunkData.candidates?.[0]?.content?.parts?.[0]?.text;
+
 							if (textContent !== undefined && textContent !== null) {
 								accumulatedJsonText += textContent;
+
+								// --- Attempt to parse and extract new lines from accumulated text ---
+								try {
+									let potentialJsonString = accumulatedJsonText.trim();
+									// Basic cleanup attempts
+									if (potentialJsonString.startsWith('```json')) {
+										potentialJsonString = potentialJsonString.substring(7).trimStart();
+									}
+									if (potentialJsonString.endsWith('```')) {
+										potentialJsonString = potentialJsonString.substring(0, potentialJsonString.length - 3).trimEnd();
+									}
+
+									// Look for the lines array structure
+									const linesMatch = potentialJsonString.match(/"lines"\s*:\s*(\[.*)/s);
+
+									if (linesMatch && linesMatch[1]) {
+										let linesArrayString = linesMatch[1];
+										let currentParsedObjects = [];
+
+										// Strategy: Parse complete objects within the potentially incomplete array string
+										// Find potential complete objects: { ... }
+										const objectRegex = /\{(?![^{}]*\{)[^{}]*?\}/g; // Matches {} pairs, avoiding nesting issues mostly
+										let match;
+										let parseableSegment = '['; // Start building a valid JSON array string
+										let objectsFoundCount = 0;
+										let lastIndex = 0;
+
+
+										while ((match = objectRegex.exec(linesArrayString)) !== null) {
+											// Ensure we're matching sequentially from the start of the array content
+											if (match.index >= lastIndex) {
+												try {
+													// Validate the parsed object structure slightly before adding
+													const tempParsed = JSON.parse(match[0]);
+													if (tempParsed && typeof tempParsed === 'object' && tempParsed.chars && tempParsed.pinyins) {
+														if (objectsFoundCount > 0) {
+															parseableSegment += ',';
+														}
+														parseableSegment += match[0];
+														objectsFoundCount++;
+														lastIndex = match.index + match[0].length;
+													} else {
+														// console.warn("Skipping invalid object structure found by regex:", match[0]);
+														break; // Stop if structure looks wrong
+													}
+
+												} catch (objParseError) {
+													// console.warn("Failed to parse individual object via regex, likely mid-stream:", match[0], objParseError.message);
+													break; // Stop processing objects if one fails
+												}
+											}
+										}
+										parseableSegment += ']'; // Close the array string
+
+										if (objectsFoundCount > 0) {
+											try {
+												currentParsedObjects = JSON.parse(parseableSegment);
+											} catch (segmentParseError) {
+												// console.warn("Could not parse reconstructed segment:", parseableSegment, segmentParseError.message);
+												// Fallback: leave currentParsedObjects empty or handle error
+												currentParsedObjects = [];
+											}
+										}
+
+
+										if (Array.isArray(currentParsedObjects) && currentParsedObjects.length > lastProcessedLineIndex + 1) {
+											const newRawLines = currentParsedObjects.slice(lastProcessedLineIndex + 1);
+											// console.log(`Parsed ${newRawLines.length} new lines from chunk. Total Accum in chunk: ${currentParsedObjects.length}`); // Debug
+
+											// Map original line text from the input chunk (best effort)
+											const originalChunkLines = lyricsChunkText.split('\n');
+											const transformedNewLines = newRawLines.map((rawLine, idx) => {
+												const originalIndexInChunk = lastProcessedLineIndex + 1 + idx;
+												const originalText = originalChunkLines[originalIndexInChunk] ?? `[Line ${originalIndexInChunk} not found]`;
+												return transformRawLineData(rawLine, originalText);
+											});
+
+											if (transformedNewLines.length > 0) {
+												onLinesReceived(transformedNewLines); // Pass to callback
+												lastProcessedLineIndex += transformedNewLines.length; // Update counter for this chunk
+												processedLineCount += transformedNewLines.length;
+											}
+										}
+									}
+
+								} catch (incrementalParseError) {
+									// console.warn("Incremental parse/processing error (might be expected):", incrementalParseError.message);
+								}
+								// --- End incremental processing ---
+
 							} else {
-								// Check for errors or finish reasons within the stream data
+								// Check for errors/finish reasons
 								const finishReason = chunkData.candidates?.[0]?.finishReason;
 								const safetyRatings = chunkData.candidates?.[0]?.safetyRatings;
 								const promptFeedback = chunkData.promptFeedback;
 
 								if (promptFeedback?.blockReason) {
-									console.error(`Gemini prompt blocked (Batch ${chunkIndex}): ${promptFeedback.blockReason}`, promptFeedback);
+									console.error(`Gemini prompt blocked: ${promptFeedback.blockReason}`, promptFeedback);
 									throw new Error(`Gemini blocked the request: ${promptFeedback.blockReason}`);
 								}
 								if (safetyRatings?.some(r => r.blocked)) {
-									console.error(`Gemini response blocked due to safety ratings (Batch ${chunkIndex})`, safetyRatings);
-									throw new Error(`Gemini blocked the response due to safety settings.`);
+									const blockedReason = safetyRatings.find(r => r.blocked)?.category || 'Unknown Safety Category';
+									console.error(`Gemini response blocked due to safety ratings: ${blockedReason}`, safetyRatings);
+									throw new Error(`Gemini blocked the response due to safety settings (${blockedReason}).`);
 								}
-								if (finishReason && finishReason !== 'STOP' && finishReason !== 'MAX_TOKENS') {
-									console.warn(`Chunk ${chunkIndex}, Line ${i} (Batch): Non-STOP finish reason: ${finishReason}`);
+								if (finishReason && finishReason !== 'STOP') {
+									console.warn(`Stream for chunk finished with reason: ${finishReason}`);
+									if (finishReason === 'MAX_TOKENS') {
+										console.error("!!! MAX_TOKENS hit during streaming for chunk. Result might be incomplete. !!!");
+										finalError = new Error("Processing stopped on chunk: Maximum response length reached.");
+									} else if (finishReason === 'SAFETY') {
+										console.error("!!! SAFETY block hit during streaming for chunk. !!!");
+										const blockedReason = safetyRatings?.find(r => r.blocked)?.category || promptFeedback?.blockReason || 'Unknown Safety Reason';
+										finalError = new Error(`Processing stopped on chunk due to safety settings (${blockedReason}).`);
+									} else {
+										finalError = new Error(`Processing chunk stopped unexpectedly: ${finishReason}`);
+									}
 								}
-								if (finishReason === 'MAX_TOKENS') {
-									console.warn(`!!! MAX_TOKENS hit within batch (Chunk ${chunkIndex}, Line ${i}). Response might be truncated. Consider reducing BATCH_SIZE. !!!`);
-									// Let it finish accumulating, final parse might still work partially
+								if (finishReason === 'STOP') {
+									fullResponseReceived = true; // Mark that we expect the full JSON now for this chunk
 								}
 							}
 						} catch (parseError) {
-							// More context on parsing errors
-							console.error(`!!! Failed to parse JSON chunk (Batch ${chunkIndex}, Line ${i}) !!!`, parseError);
-							console.error("Chunk Text that failed:", jsonDataChunk);
-							console.error("Current Accumulated Text:", accumulatedJsonText);
-							// Attempt to continue, maybe the next chunk is valid
+							console.error(`Error parsing SSE data chunk:`, parseError, `Chunk: "${jsonDataChunk}"`);
+							if (!finalError) finalError = new Error(`Error parsing streaming data: ${parseError.message}`);
 						}
 					}
+				} // end for loop over SSE lines
+				if (processedSSELinesCount > 0) {
+					currentBuffer = lines[lines.length - 1]; // Keep incomplete line for next iteration
 				}
-				// Keep the last incomplete line in the buffer
-				if (processedLinesCount > 0) {
-					currentBuffer = lines[lines.length - 1];
-				}
-				chunkIndex++;
+			} // end if(value)
+
+			if (done) {
+				// console.log("Stream reading finished for chunk (done=true).");
+				break;
 			}
-		} // end while
+		} // end while(!done)
 
-		// --- Batch Stream Finished ---
-		// console.log("Final Accumulated Text (Pre-Trim/Clean):", `"${accumulatedJsonText}"`); // Debug
+		// console.log("Stream loop for chunk finished. Processing final accumulated data.");
+		// --- Final Processing after Stream Ends for the Chunk ---
+		let finalParsedLines = [];
+		if (accumulatedJsonText) {
+			accumulatedJsonText = accumulatedJsonText.trim();
+			if (accumulatedJsonText.startsWith('```json')) {
+				accumulatedJsonText = accumulatedJsonText.substring(7).trimStart();
+			}
+			if (accumulatedJsonText.endsWith('```')) {
+				accumulatedJsonText = accumulatedJsonText.substring(0, accumulatedJsonText.length - 3).trimEnd();
+			}
 
-		// Clean potential markdown/extra chars ONLY if necessary
-		accumulatedJsonText = accumulatedJsonText.trim();
-		if (accumulatedJsonText.startsWith('```json')) {
-			console.warn("Detected ```json prefix, removing.");
-			accumulatedJsonText = accumulatedJsonText.substring(7);
-		}
-		if (accumulatedJsonText.endsWith('```')) {
-			console.warn("Detected ``` suffix, removing.");
-			accumulatedJsonText = accumulatedJsonText.substring(0, accumulatedJsonText.length - 3);
-		}
-		accumulatedJsonText = accumulatedJsonText.trim();
-
-
-		if (!accumulatedJsonText) {
-			console.warn("Accumulated text for batch is empty after streaming. Returning empty lines for batch.");
-			return []; // Return empty array if nothing was accumulated
-		}
-
-		let parsedResult;
-		try {
-			parsedResult = JSON.parse(accumulatedJsonText);
-			// console.log(`Batch ${chunkIndex-1} Parsed Result:`, parsedResult); // Debug: log successful parse
-		} catch (parseError) {
-			console.error("!!! Failed to parse FINAL accumulated JSON (Batch) !!!", parseError);
-			console.error("Final Accumulated Text for Batch:", `"${accumulatedJsonText}"`); // Log the problematic text
-			throw new Error(`Failed to parse final Gemini response for batch. Check console for details. Error: ${parseError.message}`);
+			if (accumulatedJsonText) {
+				try {
+					const finalResult = JSON.parse(accumulatedJsonText);
+					if (finalResult && finalResult.lines && Array.isArray(finalResult.lines)) {
+						finalParsedLines = finalResult.lines;
+					} else {
+						console.error("Final JSON structure incorrect for chunk:", finalResult);
+						if (!finalError) finalError = new Error("Received invalid final JSON structure from API for chunk.");
+					}
+				} catch (finalParseError) {
+					console.error("!!! Failed to parse FINAL accumulated JSON for chunk !!!", finalParseError);
+					console.error("Final Accumulated Text for chunk:", `"${accumulatedJsonText}"`);
+					if (!finalError) finalError = new Error(`Failed to parse final API response for chunk: ${finalParseError.message}`);
+				}
+			}
 		}
 
-		// Add extra validation based on schema
-		if (!parsedResult || typeof parsedResult !== 'object' || !Array.isArray(parsedResult.lines)) {
-			console.error("Accumulated Gemini JSON for batch did not match expected schema (missing 'lines' array or not an object). Response:", parsedResult);
-			throw new Error("Gemini batch response did not match expected schema (missing 'lines' array).");
+		// Process any lines found in the final parse that weren't processed incrementally
+		if (finalParsedLines.length > lastProcessedLineIndex + 1) {
+			const newRawLines = finalParsedLines.slice(lastProcessedLineIndex + 1);
+			// console.log(`Processing ${newRawLines.length} final lines from chunk.`); // Debug
+			const originalChunkLines = lyricsChunkText.split('\n');
+			const transformedNewLines = newRawLines.map((rawLine, idx) => {
+				const originalIndexInChunk = lastProcessedLineIndex + 1 + idx;
+				const originalText = originalChunkLines[originalIndexInChunk] ?? `[Line ${originalIndexInChunk} not found]`;
+				return transformRawLineData(rawLine, originalText);
+			});
+			if (transformedNewLines.length > 0) {
+				onLinesReceived(transformedNewLines);
+				lastProcessedLineIndex += transformedNewLines.length;
+				processedLineCount += transformedNewLines.length;
+			}
 		}
 
-		// Return the raw 'lines' array from this batch
-		return parsedResult.lines;
+		// Check if we received fewer lines than expected for this CHUNK
+		const inputChunkLineCount = lyricsChunkText.split('\n').length;
+		if (!finalError && (processedLineCount < inputChunkLineCount) && fullResponseReceived) {
+			console.warn(`Processed ${processedLineCount} lines, but input chunk had ${inputChunkLineCount}. Potential truncation or parsing issue in chunk.`);
+			// Do not set finalError for this, maybe it's just empty lines at end.
+		}
+
 
 	} catch (error) {
-		// Log and re-throw errors originating from fetch or stream processing
-		console.error('!!! Error in _processLyricsBatch Execution !!!:', error);
-		throw error; // Re-throw to be caught by convertChineseLyrics
+		console.error('!!! Error in streamProcessLyricsChunk Execution !!!:', error);
+		finalError = error; // Store the caught error
+	} finally {
+		// console.log(`Stream processing for chunk finished. Processed ${processedLineCount} lines.`);
+		if (finalError) {
+			onError(finalError); // Report any fatal error for this chunk
+		}
+		onComplete(); // Signal completion (success or failure) for this chunk
 	}
 }
 
 
-// --- Main function using BATCHING and INCREMENTAL UPDATES ---
+// --- MODIFIED: Main Conversion Function using Chunking & Streaming ---
 async function convertChineseLyrics(plainLyrics) {
 	// 1. Initial Checks
 	if (!geminiApiKey.value) {
 		errorMessage.value = "Please enter your Gemini API Key to process Chinese lyrics.";
-		// Set processedLyrics to a non-Chinese structure immediately
+		// Provide original text as fallback
 		processedLyrics.value = {
 			isChinese: false,
 			lines: plainLyrics ? plainLyrics.split('\n').map(line => ({ items: [], singerTag: null, originalText: line })) : []
 		};
-		return; // Stop processing
+		return;
 	}
 
-	// Assume Chinese if regex matches, prepare for processing
 	if (plainLyrics && CHINESE_REGEX.test(plainLyrics)) {
 		isLoadingConversion.value = true;
-		errorMessage.value = '';
-		conversionProgress.value = '(Initializing...)';
+		errorMessage.value = ''; // Clear previous errors
+		conversionProgress.value = '(Preparing...)';
 
-		// --- Initialize processedLyrics for incremental updates ---
+		// --- Initialize state for the entire conversion process ---
 		processedLyrics.value = { isChinese: true, lines: [] };
-		// ---
-
-		const allLines = plainLyrics.split('\n');
-		const totalBatches = Math.ceil(allLines.length / LYRICS_BATCH_SIZE);
-
-		console.log(`--- Starting convertChineseLyrics (Incremental) --- Total lines: ${allLines.length}, Batch size: ${LYRICS_BATCH_SIZE}, Batches: ${totalBatches}`);
+		let totalLinesProcessed = 0;
+		const linesArray = plainLyrics.split('\n');
+		const totalInputLines = linesArray.length;
+		const numChunks = Math.ceil(totalInputLines / API_INPUT_CHUNK_SIZE);
+		let overallError = null; // Track if any chunk fails
 
 		try {
-			// 3. Process in Batches
-			for (let i = 0; i < allLines.length; i += LYRICS_BATCH_SIZE) {
-				const batchNum = Math.floor(i / LYRICS_BATCH_SIZE) + 1;
-				conversionProgress.value = `(Processing batch ${batchNum} of ${totalBatches}...)`;
-				console.log(`Processing Batch ${batchNum}/${totalBatches} (lines ${i + 1} - ${Math.min(i + LYRICS_BATCH_SIZE, allLines.length)})`);
+			// --- Loop through chunks ---
+			for (let chunkIndex = 0; chunkIndex < numChunks; chunkIndex++) {
+				if (overallError) break; // Stop if a previous chunk failed
 
-				const batchLines = allLines.slice(i, i + LYRICS_BATCH_SIZE);
-				const batchText = batchLines.join('\n');
+				const startIndex = chunkIndex * API_INPUT_CHUNK_SIZE;
+				const endIndex = startIndex + API_INPUT_CHUNK_SIZE;
+				const currentChunkLines = linesArray.slice(startIndex, endIndex);
+				const chunkText = currentChunkLines.join('\n');
 
-				// Skip API call if batch is effectively empty
-				if (!batchText.trim()) {
-					console.log(`Batch ${batchNum} is empty/whitespace, adding empty line objects.`);
-					const emptyLineObjects = batchLines.map(() => ({ items: [], singerTag: null }));
-					// --- Append empty lines to reactive variable ---
-					processedLyrics.value.lines = processedLyrics.value.lines.concat(emptyLineObjects);
-					continue; // Move to the next batch
+				if (!chunkText.trim()) {
+					// console.log(`Skipping empty chunk ${chunkIndex + 1}/${numChunks}`);
+					continue; // Skip API call for empty chunk
 				}
 
-				try {
-					// Call helper for the current batch
-					const batchResultLines = await _processLyricsBatch(batchText, geminiApiKey.value, GEMINI_LYRICS_SCHEMA);
+				conversionProgress.value = `(Chunk ${chunkIndex + 1}/${numChunks}, Line ${totalLinesProcessed}/${totalInputLines}...)`;
 
-					// --- Transform and Append Results Immediately ---
-					if (Array.isArray(batchResultLines)) {
-						console.log(`Batch ${batchNum} received ${batchResultLines.length} raw lines. Transforming...`);
-						const transformedBatchLines = batchResultLines.map((lineData, lineIndex) => {
-							// Reuse the robust transformation logic from previous version
-							if (!lineData || typeof lineData !== 'object' || !Array.isArray(lineData.chars) || !Array.isArray(lineData.pinyins) || typeof lineData.singerTag === 'undefined') {
-								console.warn(`Invalid line structure in batch ${batchNum}, line index ${lineIndex}:`, lineData, `Original line approx: "${batchLines[lineIndex]}"`);
-								return { items: [{ char: '?', pinyin: null }], singerTag: null };
-							}
-							const singerTag = lineData.singerTag === "" ? null : lineData.singerTag;
-							if (lineData.chars.length !== lineData.pinyins.length) {
-								console.warn(`Mismatched lengths in batch ${batchNum}, line index ${lineIndex}. Chars: ${lineData.chars.length}, Pinyins: ${lineData.pinyins.length}. Padding/truncating.`);
-								const maxLength = Math.max(lineData.chars.length, lineData.pinyins.length);
-								const chars = lineData.chars.concat(Array(Math.max(0, maxLength - lineData.chars.length)).fill('?')).slice(0, maxLength);
-								const pinyins = lineData.pinyins.concat(Array(Math.max(0, maxLength - lineData.pinyins.length)).fill(null)).slice(0, maxLength);
-								return { items: chars.map((char, charIndex) => ({ char: typeof char === 'string' ? char : '?', pinyin: (pinyins[charIndex] === null || typeof pinyins[charIndex] === 'string') ? pinyins[charIndex] : null })), singerTag: singerTag };
-							}
-							return { items: lineData.chars.map((char, charIndex) => ({ char: typeof char === 'string' ? char : '?', pinyin: (lineData.pinyins[charIndex] === null || typeof lineData.pinyins[charIndex] === 'string') ? lineData.pinyins[charIndex] : null })), singerTag: singerTag };
-						});
+				// --- Create a Promise to wrap the streaming call for this chunk ---
+				// This makes the loop `await` the completion of the chunk's stream
+				await new Promise((resolve, reject) => {
+					const handleNewLines = (newLines) => {
+						if (processedLyrics.value?.lines) {
+							// Use concat for reactivity
+							processedLyrics.value.lines = processedLyrics.value.lines.concat(newLines);
+							totalLinesProcessed += newLines.length;
+							conversionProgress.value = `(Chunk ${chunkIndex + 1}/${numChunks}, Line ${totalLinesProcessed}/${totalInputLines}...)`;
+							// Add a slight delay and check if still loading to prevent race condition on final update
+							setTimeout(() => {
+								if (isLoadingConversion.value) {
+									conversionProgress.value = `(Chunk ${chunkIndex + 1}/${numChunks}, Line ${totalLinesProcessed}/${totalInputLines}...)`;
+								}
+							}, 50); // Small delay
+						} else {
+							console.error("processedLyrics state is invalid when receiving lines.");
+						}
+					};
 
-						// Use concat to trigger reactivity reliably
-						processedLyrics.value.lines = processedLyrics.value.lines.concat(transformedBatchLines);
-						console.log(`Batch ${batchNum} appended. Total UI lines: ${processedLyrics.value.lines.length}`);
-						// Optional: Force UI update if needed, though Vue usually handles it
-						// await nextTick();
+					const handleStreamError = (error) => {
+						console.error(`Error during conversion (Chunk ${chunkIndex + 1}):`, error);
+						errorMessage.value = `Error during conversion: ${error.message}. Partial results may be shown.`;
+						overallError = error; // Set the overall error flag
+						conversionProgress.value = `(Error in Chunk ${chunkIndex + 1})`;
+						reject(error); // Reject the promise for this chunk
+					};
 
-					} else {
-						// This case should ideally be caught by error handling in _processLyricsBatch
-						throw new Error(`Batch ${batchNum} processing returned non-array result.`);
-					}
-					// --- End Transform and Append ---
+					const handleStreamComplete = () => {
+						// console.log(`Chunk ${chunkIndex + 1} processing complete.`);
+						resolve(); // Resolve the promise when the chunk's stream is done
+					};
 
-				} catch (batchError) {
-					// If _processLyricsBatch throws an error, catch it here
-					console.error(`Error processing Batch ${batchNum}:`, batchError);
-					errorMessage.value = `Error during lyric conversion on Batch ${batchNum}: ${batchError.message}. Processing stopped. Partial results may be shown.`;
-					// Stop processing further batches on error
-					isLoadingConversion.value = false; // Stop loading indicator
-					conversionProgress.value = `(Failed on Batch ${batchNum})`;
-					return; // Exit the function
-				}
-			} // End of batch loop
+					// --- Call the streaming function for the current chunk ---
+					streamProcessLyricsChunk(
+						chunkText,
+						geminiApiKey.value,
+						GEMINI_LYRICS_SCHEMA,
+						handleNewLines,
+						handleStreamError,
+						handleStreamComplete
+					).catch(setupError => {
+						// Catch synchronous errors setting up the stream for this chunk
+						handleStreamError(new Error(`Setup error for chunk ${chunkIndex + 1}: ${setupError.message}`));
+					});
+				}); // End of Promise wrapping streamProcessLyricsChunk
 
-			// 4. All Batches Processed Successfully
-			conversionProgress.value = '(Conversion complete)';
-			console.log("All batches processed successfully. Final UI lines:", processedLyrics.value.lines.length);
-			// Optional: small delay to show "complete" message
-			// await new Promise(resolve => setTimeout(resolve, 500));
-
+			} // End of chunk loop
 
 		} catch (error) {
-			// Catch unexpected errors outside the batch loop
-			console.error('!!! Unexpected error in convertChineseLyrics !!!:', error);
-			errorMessage.value = `An unexpected error occurred during conversion: ${error.message}`;
-			// Fallback: Keep partial results if any, or revert to plain text if needed
-			// If processedLyrics was initialized but something else failed:
-			if (!processedLyrics.value || !processedLyrics.value.lines || processedLyrics.value.lines.length === 0) {
+			// This catch block now primarily catches errors from the Promise rejection (i.e., stream errors)
+			// or potential synchronous errors outside the promise/stream call itself.
+			console.error('!!! Overall error during chunked conversion !!!:', error);
+			if (!errorMessage.value) { // Don't overwrite specific stream error
+				errorMessage.value = `An unexpected error occurred during conversion: ${error.message}`;
+			}
+			overallError = error; // Ensure error state is captured
+		} finally {
+			// This runs after the loop finishes or breaks due to error
+			isLoadingConversion.value = false; // Turn off loading indicator
+			if (overallError) {
+				// Error message and progress already set by handleStreamError
+				conversionProgress.value = `(Finished with error)`;
+			} else {
+				conversionProgress.value = `(Complete - ${totalLinesProcessed} lines processed)`;
+			}
+			// Optionally clear progress message after a delay
+			setTimeout(() => { if (!isLoadingConversion.value) conversionProgress.value = ''; }, 4000);
+
+			// Fallback display if conversion failed completely AND left lyrics empty
+			if (overallError && (!processedLyrics.value || !processedLyrics.value.lines || processedLyrics.value.lines.length === 0)) {
+				console.warn("Conversion failed, falling back to plain text display.");
 				processedLyrics.value = {
-					isChinese: false,
+					isChinese: false, // Mark as plain
 					lines: plainLyrics.split('\n').map(line => ({ items: [], singerTag: null, originalText: line }))
 				};
 			}
-		} finally {
-			// 5. Cleanup
-			isLoadingConversion.value = false;
-			// Keep the final progress message or clear it after a delay
-			// setTimeout(() => { conversionProgress.value = ''; }, 2000); // Clear after 2s
-			console.log("--- Exiting convertChineseLyrics (Incremental) ---");
+
 		}
+
 	} else {
 		// Handle non-Chinese lyrics (or empty lyrics)
-		console.log("Lyrics are not Chinese or are empty. Displaying as plain text.");
+		// console.log("Lyrics are not Chinese or are empty. Displaying as plain text.");
 		processedLyrics.value = {
 			isChinese: false,
 			lines: plainLyrics ? plainLyrics.split('\n').map(line => ({ items: [], singerTag: null, originalText: line })) : []
 		};
+		isLoadingConversion.value = false; // Ensure loading is off
+		conversionProgress.value = ''; // Clear progress
 	}
 }
 
-
 // --- Event Handlers ---
 function handleSearch() {
+	// ... (keep existing handleSearch function)
 	searchResults.value = [];
-	// Reset state before new search
 	selectedSong.value = null;
 	processedLyrics.value = null;
 	errorMessage.value = '';
@@ -543,17 +719,15 @@ function handleSearch() {
 }
 
 async function selectSong(songResult) {
-	// Prevent re-selecting the same song while processing
+	// ... (Mostly the same, calls new convertChineseLyrics)
 	if (isLoadingLyrics.value || isLoadingConversion.value || selectedSong.value?.id === songResult.id) {
-		// If already selected, maybe just clear search results?
 		if (selectedSong.value?.id === songResult.id) searchResults.value = [];
 		return;
 	}
 
-	// Reset state for the new song
-	selectedSong.value = { ...songResult, instrumental: false }; // Assume not instrumental initially
+	selectedSong.value = { ...songResult, instrumental: false };
 	searchResults.value = [];
-	processedLyrics.value = null; // Clear previous lyrics *before* loading starts
+	processedLyrics.value = null;
 	errorMessage.value = '';
 	isLoadingLyrics.value = true;
 	isLoadingConversion.value = false; // Reset conversion state
@@ -561,171 +735,157 @@ async function selectSong(songResult) {
 
 	try {
 		const lyricsData = await getLyrics(songResult.id);
-		isLoadingLyrics.value = false; // Finished fetching from LRCLib
+		isLoadingLyrics.value = false;
 
 		if (lyricsData) {
-			selectedSong.value.instrumental = lyricsData.instrumental; // Update instrumental status
+			selectedSong.value.instrumental = lyricsData.instrumental;
+			// Add to history immediately, watcher will update lyrics later if applicable
+			addToHistory(selectedSong.value, lyricsData.instrumental);
 
 			if (lyricsData.instrumental) {
 				console.log("Track is instrumental:", songResult.trackName);
-				processedLyrics.value = null; // Ensure no lyrics are displayed
+				processedLyrics.value = null; // Ensure lyrics state is clear
 			} else if (lyricsData.plainLyrics) {
-				// --- Call the updated conversion function ---
-				// It will now handle setting isLoadingConversion and updating processedLyrics incrementally
+				// --- Call the NEW chunked/streaming conversion function ---
+				// This function now manages isLoadingConversion internally across chunks
 				await convertChineseLyrics(lyricsData.plainLyrics);
-				// isLoadingConversion is handled internally by convertChineseLyrics
+				// History was added above, watcher handles final lyrics update
 			} else {
 				console.log("No plain lyrics found for:", songResult.trackName);
-				// Ensure processedLyrics is null or an empty state
 				processedLyrics.value = null;
 				errorMessage.value = 'Lyrics text not found for this song.';
+				// History already added
 			}
 		} else {
-			// Handle case where getLyrics returned null (e.g., fetch error)
 			processedLyrics.value = null;
-			if (!errorMessage.value) { // Only set error if not already set by getLyrics
+			if (!errorMessage.value) { // Don't overwrite specific fetch error
 				errorMessage.value = 'Could not retrieve lyrics data.';
 			}
+			// Add to history even if lyrics fetch failed
+			addToHistory(selectedSong.value, false); // Assume not instrumental if fetch failed
 		}
-
-		// Add to history only AFTER processing (or determining instrumental)
-		addToHistory(selectedSong.value, processedLyrics.value, selectedSong.value.instrumental);
 
 	} catch (error) {
 		console.error("Error during song selection processing:", error);
 		errorMessage.value = `An error occurred selecting the song: ${error.message}`;
 		isLoadingLyrics.value = false;
-		// Ensure conversion state is reset on error
 		isLoadingConversion.value = false;
 		conversionProgress.value = '';
-		processedLyrics.value = null; // Clear lyrics on error
-		// Reset instrumental flag just in case
-		if (selectedSong.value) selectedSong.value.instrumental = false;
+		processedLyrics.value = null;
+		if (selectedSong.value) { // Only attempt history add if we have song data
+			addToHistory(selectedSong.value, selectedSong.value?.instrumental ?? false);
+		}
 	}
 }
 
-
 function goBackToSearch() {
+	// ... (keep existing goBackToSearch function)
 	selectedSong.value = null;
 	processedLyrics.value = null;
 	errorMessage.value = '';
-	// Optionally clear search query?
-	// searchQuery.value = '';
 }
 
 function selectFromHistory(historyItem) {
+	// ... (keep existing selectFromHistory function, using structuredClone)
 	if (isLoadingLyrics.value || isLoadingConversion.value || isLoadingSearch.value) {
-		return; // Prevent selection during loading states
+		return;
 	}
-
 	console.log("Selecting from history:", historyItem.trackName);
-
-	// Set basic song info
 	selectedSong.value = {
 		id: historyItem.id,
 		trackName: historyItem.trackName,
 		artistName: historyItem.artistName,
 		albumName: historyItem.albumName,
 		duration: historyItem.duration,
-		instrumental: historyItem.isInstrumental // Use stored instrumental status
+		instrumental: historyItem.isInstrumental
 	};
-
-	// Deep clone the stored lyrics data
 	try {
+		// Use structuredClone for deep copying complex objects
 		processedLyrics.value = historyItem.processedLyricsData
 			? structuredClone(historyItem.processedLyricsData)
 			: null;
-		// Log structure for debugging
-		// console.log("Loaded lyrics from history:", JSON.stringify(processedLyrics.value, null, 2));
 	} catch (e) {
 		console.warn("structuredClone failed for history, using JSON fallback.", e);
 		try {
+			// Fallback to JSON stringify/parse if structuredClone is not supported or fails
 			processedLyrics.value = historyItem.processedLyricsData
 				? JSON.parse(JSON.stringify(historyItem.processedLyricsData))
 				: null;
 		} catch (jsonError) {
 			console.error("Failed to deep copy history lyrics via JSON.", jsonError);
-			processedLyrics.value = null; // Fallback to null if copy fails
+			processedLyrics.value = null;
 			errorMessage.value = "Failed to load lyrics from history.";
 		}
 	}
-
-	searchResults.value = []; // Clear any active search results
-	errorMessage.value = ''; // Clear any previous errors
-
-	// Move selected item to top of history (visual feedback)
+	searchResults.value = [];
+	errorMessage.value = '';
+	// Move selected history item to the top
 	const index = searchHistory.value.findIndex(item => item.id === historyItem.id);
 	if (index > -1) {
 		const itemToMove = searchHistory.value.splice(index, 1)[0];
 		searchHistory.value.unshift(itemToMove);
-		// Persist the reordered history
-		// Watcher automatically handles this
 	}
 }
 
+
 function clearHistory() {
+	// ... (keep existing clearHistory function)
 	searchHistory.value = [];
-	// Watcher automatically handles saving the empty history
 }
 
 
 // --- Helper Functions ---
 function formatDuration(seconds) {
+	// ... (keep existing formatDuration function)
 	if (typeof seconds !== 'number' || isNaN(seconds) || seconds < 0) return '0:00';
 	const minutes = Math.floor(seconds / 60);
 	const remainingSeconds = Math.floor(seconds % 60);
 	return `${minutes}:${remainingSeconds.toString().padStart(2, '0')}`;
 }
 
-function addToHistory(song, processedData, isInstrumental) {
-	if (!song || song.id === undefined || song.id === null) {
-		console.warn("Attempted to add invalid song to history:", song);
+// Modified addToHistory - simplified, watcher handles lyric updates
+function addToHistory(songData, isInstrumental) {
+	if (!songData || songData.id === undefined || songData.id === null) {
+		console.warn("Attempted to add invalid song stub to history:", songData);
 		return;
 	}
 
-	const existingIndex = searchHistory.value.findIndex(item => item.id === song.id);
+	const existingIndex = searchHistory.value.findIndex(item => item.id === songData.id);
+
+	let entryData;
 	if (existingIndex > -1) {
-		searchHistory.value.splice(existingIndex, 1); // Remove existing entry
+		// Move existing to top
+		entryData = searchHistory.value.splice(existingIndex, 1)[0];
+		// Update instrumental status if needed
+		entryData.isInstrumental = isInstrumental;
+		// Clear potentially stale lyrics; watcher will add fresh ones if conversion succeeds
+		entryData.processedLyricsData = null;
+	} else {
+		// Create new entry stub
+		entryData = {
+			id: songData.id,
+			trackName: songData.trackName,
+			artistName: songData.artistName,
+			albumName: songData.albumName,
+			duration: songData.duration,
+			processedLyricsData: null, // Will be filled by watcher
+			isInstrumental: isInstrumental
+		};
 	}
 
-	let historyProcessedDataCopy = null;
-	// Create a deep copy of the processed data for history storage
-	if (processedData) {
-		try {
-			historyProcessedDataCopy = structuredClone(processedData);
-		} catch (e) {
-			console.warn("structuredClone failed for history storage, using JSON fallback.", e);
-			try {
-				historyProcessedDataCopy = JSON.parse(JSON.stringify(processedData));
-			} catch (jsonError) {
-				console.error("Failed to deep copy processed lyrics for history via JSON.", jsonError);
-				historyProcessedDataCopy = null; // Store null if copy fails
-			}
-		}
-	}
-
-	const historyEntry = {
-		id: song.id,
-		trackName: song.trackName,
-		artistName: song.artistName,
-		albumName: song.albumName,
-		duration: song.duration,
-		processedLyricsData: historyProcessedDataCopy, // Store the deep copy
-		isInstrumental: isInstrumental // Store instrumental status
-	};
-
-	searchHistory.value.unshift(historyEntry); // Add to the beginning
+	searchHistory.value.unshift(entryData); // Add/move to the beginning
 
 	// Enforce history limit
 	if (searchHistory.value.length > MAX_HISTORY) {
 		searchHistory.value.pop(); // Remove the oldest entry
 	}
-	// Watcher handles persisting to localStorage
+	// localStorage saving handled by watcher
 }
 
 
 // --- Lifecycle & Persistence ---
 onMounted(() => {
+	// ... (keep existing onMounted)
 	const storedKey = localStorage.getItem('geminiApiKey');
 	if (storedKey) {
 		geminiApiKey.value = storedKey;
@@ -735,33 +895,24 @@ onMounted(() => {
 		try {
 			const parsedHistory = JSON.parse(storedHistory);
 			if (Array.isArray(parsedHistory)) {
-				// Keep the robust validation from before
+				// Validate each history item more carefully on load
 				searchHistory.value = parsedHistory.filter(item =>
-					item && item.id !== undefined && item.id !== null &&
-					typeof item.trackName === 'string' && typeof item.artistName === 'string' &&
+					item && typeof item.id === 'number' && // Assuming LRCLIB IDs are numbers
+					typeof item.trackName === 'string' && item.trackName &&
+					typeof item.artistName === 'string' && item.artistName &&
 					(item.albumName === null || typeof item.albumName === 'string') &&
-					typeof item.duration === 'number' && typeof item.isInstrumental === 'boolean' &&
-					(item.processedLyricsData === null || (
-						typeof item.processedLyricsData === 'object' &&
-						processedLyrics.value !== null && // Check outer object first
-						typeof item.processedLyricsData.isChinese === 'boolean' &&
-						Array.isArray(item.processedLyricsData.lines) &&
-						// Optionally add deeper validation for line structure if needed
-						item.processedLyricsData.lines.every(line =>
-							typeof line === 'object' && line !== null &&
-							(line.singerTag === null || typeof line.singerTag === 'string') &&
-							Array.isArray(line.items)
-							// Further checks on items array elements if necessary
-						)
-					))
-				).slice(0, MAX_HISTORY); // Ensure limit
+					typeof item.duration === 'number' && item.duration >= 0 &&
+					typeof item.isInstrumental === 'boolean' &&
+					// Allow null or valid object for processedLyricsData
+					(item.processedLyricsData === null || (typeof item.processedLyricsData === 'object' && item.processedLyricsData.lines !== undefined))
+				).slice(0, MAX_HISTORY); // Enforce max history size on load too
 			} else {
 				console.warn("Stored history is not an array. Resetting.");
 				localStorage.removeItem('karaokeSearchHistory');
 			}
 		} catch (e) {
 			console.error("Failed to parse search history from localStorage:", e);
-			localStorage.removeItem('karaokeSearchHistory'); // Clear corrupted data
+			localStorage.removeItem('karaokeSearchHistory');
 		}
 	}
 });
@@ -771,14 +922,75 @@ watch(geminiApiKey, (newKey) => {
 	localStorage.setItem('geminiApiKey', newKey);
 });
 
+// Watcher to save history to localStorage
 watch(searchHistory, (newHistory) => {
 	try {
 		localStorage.setItem('karaokeSearchHistory', JSON.stringify(newHistory));
 	} catch (e) {
 		console.error("Failed to save search history to localStorage:", e);
-		errorMessage.value = "Could not save search history (storage might be full).";
+		// Avoid flooding user with errors, maybe just log it.
+		// errorMessage.value = "Could not save search history (storage might be full).";
 	}
-}, { deep: true }); // Deep watch is crucial for arrays of objects
+}, { deep: true }); // Deep watch is crucial here
+
+// --- Watcher: Update History Entry When Conversion Finishes ---
+watch([isLoadingConversion, errorMessage], ([loading, errorMsg], [prevLoading, prevErrorMsg]) => {
+	// Trigger condition: Conversion just finished (loading went from true to false)
+	// AND there's a selected song that is NOT instrumental
+	if (prevLoading && !loading && selectedSong.value && !selectedSong.value.instrumental) {
+		// console.log("Conversion finished watcher triggered for song:", selectedSong.value.trackName);
+		const historyIndex = searchHistory.value.findIndex(item => item.id === selectedSong.value.id);
+		if (historyIndex > -1) {
+			let lyricsToStore = null;
+			let success = false;
+
+			// Only store lyrics if conversion didn't end with a persistent error message
+			// AND lyrics actually exist and have content
+			if (processedLyrics.value && processedLyrics.value.lines && processedLyrics.value.lines.length > 0) {
+				// Check if the current error message indicates a conversion failure
+				const isConversionError = errorMsg && (errorMsg.toLowerCase().includes("error during conversion") || errorMsg.toLowerCase().includes("gemini api error") || errorMsg.toLowerCase().includes("failed to parse") || errorMsg.toLowerCase().includes("blocked"));
+
+				if (!isConversionError) {
+					try {
+						// Deep clone the final state for history using structuredClone
+						lyricsToStore = structuredClone(processedLyrics.value);
+						success = true;
+						// console.log("Updating history entry with final processed lyrics (structuredClone).");
+					} catch (cloneError) {
+						console.warn("structuredClone failed for history update, trying JSON fallback.", cloneError);
+						try {
+							lyricsToStore = JSON.parse(JSON.stringify(processedLyrics.value));
+							success = true;
+							// console.log("Updating history entry with final processed lyrics (JSON fallback).");
+						} catch (jsonError) {
+							console.error("Failed to clone final lyrics for history via JSON:", jsonError);
+							// Store null if cloning fails completely
+						}
+					}
+				} else {
+					// console.log("Skipping history lyrics update due to conversion error message present:", errorMsg);
+				}
+			} else {
+				// console.log("Skipping history lyrics update as final lyrics are empty/null.");
+			}
+
+			// Update the specific entry in the history array
+			// Create a new object copy to potentially help with reactivity if direct modification isn't picked up
+			const updatedEntry = {
+				...searchHistory.value[historyIndex],
+				processedLyricsData: lyricsToStore,
+				isInstrumental: false // Reaffirm it's not instrumental
+			};
+			// Replace the item in the array. This triggers the deep watcher for localStorage saving.
+			searchHistory.value.splice(historyIndex, 1, updatedEntry);
+			// console.log(`History updated for ${selectedSong.value.trackName}. Lyrics stored: ${success}`);
+
+		} else {
+			console.warn("Attempted to update history on conversion end, but song not found in history array:", selectedSong.value?.trackName);
+			// This shouldn't happen if addToHistory was called correctly in selectSong
+		}
+	}
+});
 
 </script>
 
@@ -884,6 +1096,8 @@ h3 {
 	border: 1px solid #ebccd1;
 	border-radius: 4px;
 	margin-bottom: 15px;
+	white-space: pre-wrap;
+	/* Allow error messages to wrap */
 }
 
 /* Search Results / History */
@@ -1035,11 +1249,13 @@ h3 {
 	box-shadow: 0 2px 4px rgba(0, 0, 0, 0.08);
 	min-height: 100px;
 	/* Give it some minimum height while loading */
+	overflow-wrap: break-word;
+	/* Prevent long lines from overflowing */
 }
 
 .lyrics-plain {
 	white-space: pre-wrap;
-	/* Apply only to plain text */
+	/* Preserve whitespace and wrap */
 	text-align: left;
 	/* Align plain text left by default */
 }
@@ -1048,7 +1264,17 @@ h3 {
 	margin-bottom: 0.6em;
 	text-align: left;
 	/* Ensure paragraphs are left-aligned */
+	min-height: 1.2em;
+	/* Ensure empty lines take up space */
 }
+
+/* Render non-breaking space for truly empty <p> tags */
+.lyrics-plain p:empty::before {
+	content: '\00a0';
+	/* Non-breaking space */
+	display: inline-block;
+}
+
 
 /* Chinese Lyrics Specific Styles */
 .lyrics-chinese {
@@ -1057,7 +1283,7 @@ h3 {
 }
 
 .lyrics-chinese .lyrics-line {
-	margin-bottom: 1.8em;
+	margin-bottom: 0.5em;
 	/* Space between lines */
 	display: flex;
 	/* Use flexbox for layout */
@@ -1065,118 +1291,127 @@ h3 {
 	/* Allow characters to wrap to the next line */
 	align-items: flex-start;
 	/* Align tag and chars to the top */
-	/* Removed min-height to allow natural height */
 	text-align: left;
 	/* Default text alignment within the line */
-	padding-bottom: 0.2em;
-	/* Add slight padding for wrapped lines */
+	padding-bottom: 0.5em;
+	/* Space for border */
+	min-height: 2.5em;
+	/* Ensure empty lines still have height and border */
+}
+
+/* Remove border from last line */
+.lyrics-chinese .lyrics-line:last-child {
+	border-bottom: none;
+	margin-bottom: 0;
+	/* No extra margin below last line */
 }
 
 .singer-tag {
-	display: inline-block;
-	/* Part of the flex flow */
 	flex-shrink: 0;
-	/* Prevent the tag from shrinking */
+	/* Don't shrink the tag */
 	text-align: right;
-	/* Align tag text right within its box */
+	/* Align text inside tag right */
 	padding-right: 0.5em;
-	/* Space within the tag's box */
+	/* Space between tag and first char */
 	margin-right: 0.5em;
-	/* Space AFTER the tag, before the first char */
+	/* Space after the tag element */
 	font-weight: bold;
 	color: #888;
 	font-size: 0.75em;
+	/* Smaller tag */
 	white-space: nowrap;
+	/* Prevent tag wrapping */
+	line-height: 1.4;
+	/* Adjust line height for vertical alignment */
+	padding-top: 0.45em;
+	/* Nudge down to align better with top of chars */
+	align-self: flex-start;
+	/* Keep tag at the top of the flex line */
+	max-width: 120px;
+	/* Limit tag width */
 	overflow: hidden;
 	text-overflow: ellipsis;
-	line-height: 1.2;
-	/* Approximate alignment */
-	padding-top: 0.3em;
-	/* Nudge down slightly for better baseline alignment */
-	box-sizing: border-box;
-	/* Include padding in width calculation */
-	vertical-align: top;
-	/* Align with the top of the char pairs */
-	/* Ensure it stays on one line if possible, but less critical now */
-	align-self: flex-start;
-	/* Ensure tag stays at the start vertically */
-
 }
 
 
 .char-pinyin-pair {
 	display: inline-flex;
-	/* Stack pinyin over char */
+	/* Changed from inline-block */
 	flex-direction: column;
 	align-items: center;
 	/* Center pinyin over char */
-	margin: 0 0.3em 0.6em 0;
-	/* Spacing around the pair */
+	margin: 0 0.2em 0.6em 0;
+	/* Adjust spacing slightly */
 	min-width: 1.3em;
-	/* Consistent width for spacing */
+	/* Ensure some width */
 	text-align: center;
-	/* Center pinyin/char text */
 	vertical-align: top;
-	/* Align pair to the top of the line */
+	/* Align pairs at the top */
 	position: relative;
-	/* For potential absolute positioning inside if needed */
+	/* For absolute positioning of pinyin */
 	padding-top: 1.1em;
-	/* Reserve space for pinyin */
+	/* Create space for pinyin */
 }
 
 .pinyin {
 	position: absolute;
-	/* Position pinyin above char */
 	top: 0;
 	left: 0;
 	right: 0;
-	/* Center it */
 	text-align: center;
-	/* Ensure text inside is centered */
 	font-size: 0.6em;
+	/* Pinyin smaller */
 	color: #555;
 	height: 1.1em;
-	/* Reserve space even if empty */
+	/* Height of the pinyin space */
 	line-height: 1;
+	/* Tight line height */
 	display: block;
-	font-family: inherit;
-	/* margin-bottom: 2px; */
-	/* Removed as absolute positioned */
 	white-space: nowrap;
 	/* Prevent pinyin wrapping */
-	min-width: 1px;
-	/* Prevent collapse */
-	/* Ensure it doesn't overflow the pair's bounds */
 	overflow: hidden;
+	/* Hide overflow */
 	text-overflow: clip;
-	/* Or ellipsis if preferred */
+	/* Clip overflow */
+	font-family: inherit;
+	/* Use app font */
+	/* Ensure non-breaking space renders */
+	min-width: 1px;
 }
+
+.pinyin:empty::before {
+	content: '\00a0';
+	/* Non-breaking space */
+}
+
 
 .char {
 	font-size: 1em;
+	/* Base character size */
 	line-height: 1.2;
+	/* Line height for the character */
 	display: block;
 	color: #111;
+	/* Darker character color */
 	min-width: 1px;
-	/* Prevent collapse */
-	/* Character is now the base element */
+	/* Needed for empty space */
+	font-family: 'Noto Sans SC', 'Microsoft YaHei', sans-serif;
+	/* Explicitly suggest CJK fonts */
 }
 
+/* Ensure empty placeholders render with space */
+.lyrics-chinese .lyrics-line .char-pinyin-pair .char:empty::before {
+	content: '\00a0';
+	/* Non-breaking space */
+}
+
+
 /* Style for instrumental/no lyrics messages */
-/* Make this more specific to avoid affecting other p tags */
 .lyrics-display>div>p>i {
 	display: block;
 	text-align: center;
-	/* Center these specific messages */
 	font-size: 1.1em;
 	color: #666;
 	margin-top: 25px;
-}
-
-/* Ensure empty lines with only spaces render correctly */
-.lyrics-chinese .lyrics-line .char-pinyin-pair .char:empty::before,
-.lyrics-chinese .lyrics-line .char-pinyin-pair .pinyin:empty::before {
-	content: '\00a0';
-	/* Non-breaking space to ensure height */
 }
 </style>
