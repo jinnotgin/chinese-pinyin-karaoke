@@ -28,18 +28,6 @@
 			</button>
 		</div>
 
-		<!-- Status Message Area (Prevents Jumping) -->
-		<div class="status-messages">
-			<!-- Loading / Error Messages -->
-			<div v-if="isLoadingLyrics" class="loading">Loading lyrics...</div>
-			<!-- Updated loading message for streaming -->
-			<div v-if="isLoadingConversion" class="loading">
-				Converting lyrics... {{ conversionProgress }}
-			</div>
-			<div v-if="errorMessage" class="error">{{ errorMessage }}</div>
-		</div>
-
-
 		<!-- Search Results -->
 		<div v-if="searchResults.length > 0 && !selectedSong" class="search-results">
 			<h2>Search Results:</h2>
@@ -111,7 +99,7 @@
 				<!-- Adjusted condition -->
 				<p><i>No lyrics found or available for processing.</i></p>
 			</div>
-			<!-- Loading message is handled globally above -->
+			<!-- Loading message is handled globally below -->
 
 		</div>
 
@@ -134,7 +122,20 @@
 			<button @click="clearHistory" v-if="searchHistory.length > 0" class="clear-history-button">Clear History</button>
 		</div>
 
-	</div>
+
+		<!-- Status Message Area (MOVED TO BOTTOM) -->
+		<div class="status-messages">
+			<!-- Loading / Error Messages -->
+			<div v-if="isLoadingSearch" class="loading">Searching...</div>
+			<div v-if="isLoadingLyrics" class="loading">Loading lyrics...</div>
+			<!-- Updated loading message for streaming -->
+			<div v-if="isLoadingConversion" class="loading">
+				Converting lyrics... {{ conversionProgress }}
+			</div>
+			<div v-if="errorMessage" class="error">{{ errorMessage }}</div>
+		</div>
+
+	</div> <!-- End .karaoke-app -->
 </template>
 
 <script setup>
@@ -179,6 +180,7 @@ function abortCurrentOperation(reason = 'User initiated abort') {
 		currentAbortController.value = null; // Clear the controller
 	}
 	// Also reset loading states immediately on abort
+	isLoadingSearch.value = false; // Added search loading reset
 	isLoadingLyrics.value = false;
 	isLoadingConversion.value = false;
 	conversionProgress.value = '';
@@ -219,22 +221,23 @@ async function searchSongs(query) {
 			}
 		} else {
 			console.log("Search aborted before processing results.");
+			// No error message if aborted by user action, maybe a subtle "Cancelled" if desired
+			// errorMessage.value = 'Search cancelled.'; // Keep this commented unless explicit cancel feedback is needed
 		}
 	} catch (error) {
 		if (error.name === 'AbortError') {
 			console.log('Search fetch aborted successfully.');
-			errorMessage.value = 'Search cancelled.'; // Optionally provide feedback
+			// errorMessage.value = 'Search cancelled.'; // Optional feedback
 		} else {
 			console.error('Error searching songs:', error);
 			errorMessage.value = `Error searching songs: ${error.message}`;
 		}
 	} finally {
 		// Clear controller only if it's the one we created for *this* search
-		// Now controller is accessible here
 		if (currentAbortController.value && controller && currentAbortController.value.signal === controller.signal) {
 			currentAbortController.value = null;
 		}
-		isLoadingSearch.value = false;
+		isLoadingSearch.value = false; // Ensure loading is false on exit
 	}
 }
 
@@ -721,6 +724,7 @@ async function convertChineseLyrics(plainLyrics) {
 				console.log("Overall conversion process aborted.");
 				if (!errorMessage.value) {
 					errorMessage.value = "Conversion cancelled.";
+					// errorMessage.value = "Conversion cancelled."; // Keep commented unless needed
 				}
 				overallError = error; // Ensure overallError reflects abortion
 			}
@@ -788,7 +792,7 @@ function handleSearch() {
 }
 
 async function selectSong(songResult) {
-	if (isLoadingLyrics.value || isLoadingConversion.value || selectedSong.value?.id === songResult.id) {
+	if (isLoadingLyrics.value || isLoadingConversion.value || isLoadingSearch.value || selectedSong.value?.id === songResult.id) {
 		if (selectedSong.value?.id === songResult.id) searchResults.value = [];
 		return;
 	}
@@ -817,7 +821,7 @@ async function selectSong(songResult) {
 			// Reset state cleanly after abort
 			selectedSong.value = null;
 			isLoadingLyrics.value = false;
-			errorMessage.value = "Selection cancelled.";
+			// errorMessage.value = "Selection cancelled."; // Optional feedback
 			// Clear controller if it's the one we just created
 			if (currentAbortController.value && currentAbortController.value.signal === signal) {
 				currentAbortController.value = null;
@@ -917,7 +921,7 @@ async function refreshLyrics() {
 			console.log("Refresh aborted during lyrics fetch.");
 			// Don't revert selectedSong, just indicate cancellation
 			isLoadingLyrics.value = false;
-			errorMessage.value = "Refresh cancelled.";
+			// errorMessage.value = "Refresh cancelled."; // Optional feedback
 			if (currentAbortController.value && currentAbortController.value.signal === signal) {
 				currentAbortController.value = null;
 			}
@@ -990,6 +994,7 @@ function goBackToSearch() {
 	errorMessage.value = '';
 	searchResults.value = [];
 	// Ensure loading states are false
+	isLoadingSearch.value = false; // Added search loading reset
 	isLoadingLyrics.value = false;
 	isLoadingConversion.value = false;
 	conversionProgress.value = '';
@@ -1160,7 +1165,10 @@ watch([isLoadingConversion, errorMessage], ([loading, errorMsg], [prevLoading, p
 	// Only update history if conversion *finished* (prev was true, current is false)
 	if (prevLoading && !loading && selectedSong.value) {
 		// Check if the operation was aborted - if so, don't store potentially incomplete/null lyrics
-		const wasAborted = errorMsg?.toLowerCase().includes('cancel') || errorMsg?.toLowerCase().includes('abort'); // Basic check
+		// Check both error message and conversionProgress for cancellation indicators
+		const wasAborted = errorMsg?.toLowerCase().includes('cancel') ||
+			errorMsg?.toLowerCase().includes('abort') ||
+			conversionProgress.value?.toLowerCase().includes('(cancelled)');
 		if (wasAborted) {
 			console.log("Skipping history lyrics update due to cancellation/abort.");
 			return;
@@ -1175,13 +1183,13 @@ watch([isLoadingConversion, errorMessage], ([loading, errorMsg], [prevLoading, p
 
 			// Only try to store lyrics if the song is NOT instrumental
 			if (!currentIsInstrumental && processedLyrics.value && processedLyrics.value.lines && processedLyrics.value.lines.length > 0) {
-				// Check if there was a significant conversion error message
-				const isConversionError = errorMsg && (
+				// Check if there was a significant conversion error message OR progress indicates error
+				const isConversionError = (errorMsg && (
 					errorMsg.toLowerCase().includes("error during conversion") ||
 					errorMsg.toLowerCase().includes("gemini api error") ||
 					errorMsg.toLowerCase().includes("failed to parse") ||
 					errorMsg.toLowerCase().includes("blocked")
-				);
+				)) || conversionProgress.value?.toLowerCase().includes('(error');
 
 				if (!isConversionError) {
 					try {
@@ -1197,7 +1205,7 @@ watch([isLoadingConversion, errorMessage], ([loading, errorMsg], [prevLoading, p
 						}
 					}
 				} else {
-					// console.log("Skipping history lyrics update due to conversion error message present:", errorMsg);
+					// console.log("Skipping history lyrics update due to conversion error indicator present:", errorMsg || conversionProgress.value);
 				}
 			} else if (currentIsInstrumental) {
 				// console.log("Skipping history lyrics update as song is instrumental.");
@@ -1214,6 +1222,7 @@ watch([isLoadingConversion, errorMessage], ([loading, errorMsg], [prevLoading, p
 
 			// Only update if something actually changed (lyrics added/removed or instrumental flag changed)
 			const originalEntry = searchHistory.value[historyIndex];
+			// Use JSON.stringify for a reasonable deep comparison, sufficient here.
 			if (JSON.stringify(updatedEntry) !== JSON.stringify(originalEntry)) {
 				searchHistory.value.splice(historyIndex, 1, updatedEntry);
 				// console.log(`History updated for ${selectedSong.value.trackName}. Lyrics stored: ${success}, Instrumental: ${currentIsInstrumental}`);
@@ -1263,7 +1272,7 @@ watch([isLoadingConversion, errorMessage], ([loading, errorMsg], [prevLoading, p
 	--font-size-xxl: 1.5rem;
 	/* 24px */
 	--status-message-min-height: 48px;
-	/* NEW: Min height for status area */
+	/* Min height for status area */
 }
 
 html {
@@ -1301,6 +1310,10 @@ body {
 	border-radius: 8px;
 	background-color: var(--bg-color);
 	box-shadow: 0 2px 10px rgba(0, 0, 0, 0.1);
+	display: flex;
+	/* Use flexbox for layout */
+	flex-direction: column;
+	/* Stack children vertically */
 }
 
 h1,
@@ -1400,8 +1413,8 @@ h3 {
 	display: flex;
 	flex-direction: column;
 	/* Stack vertically by default */
-	margin-bottom: 5px;
-	/* Reduced margin before status */
+	margin-bottom: 20px;
+	/* Increased margin after search */
 }
 
 .search-section input {
@@ -1444,20 +1457,25 @@ h3 {
 	cursor: not-allowed;
 }
 
-/* Status Message Area (Prevents Jumping) */
+/* Status Message Area (MOVED & ADJUSTED) */
 .status-messages {
 	min-height: var(--status-message-min-height);
 	/* Reserve space */
 	padding: 5px 0;
 	/* Add a little vertical padding */
-	margin-bottom: 15px;
-	/* Space after the status area */
+	margin-top: auto;
+	/* Pushes this element to the bottom */
+	margin-bottom: 0;
+	/* Removed bottom margin */
 	display: flex;
-	/* Use flex to help center content vertically if needed */
-	align-items: center;
-	/* Center vertically */
+	flex-direction: column;
+	/* Stack messages vertically if multiple appear */
+	gap: 5px;
+	/* Add gap between multiple messages */
+	align-items: stretch;
+	/* Stretch children to full width */
 	justify-content: center;
-	/* Center horizontally */
+	/* Center content if only one message */
 	width: 100%;
 }
 
@@ -1614,6 +1632,8 @@ button.history-remove-button:hover:not(:disabled) {
 /* Lyrics Display */
 .lyrics-display {
 	margin-top: 25px;
+	margin-bottom: 20px;
+	/* Add bottom margin before status */
 	border-top: 1px solid var(--light-gray);
 	padding-top: 15px;
 	/* Reduced padding */
@@ -1937,6 +1957,20 @@ button.history-remove-button:hover:not(:disabled) {
 	.status-messages {
 		justify-content: flex-start;
 		/* Align status messages left on larger screens */
+		flex-direction: row;
+		/* Side-by-side messages on larger screens */
+		gap: 10px;
+		/* Increase gap */
+		align-items: center;
+		/* Align items vertically */
+	}
+
+	.status-messages .loading,
+	.status-messages .error {
+		width: auto;
+		/* Allow messages to size naturally */
+		flex-grow: 1;
+		/* Allow messages to share space */
 	}
 }
 
