@@ -22,8 +22,14 @@
 
 		<!-- Search Section -->
 		<div class="search-section">
-			<input type="text" v-model="searchQuery" @keyup.enter="handleSearch"
-				placeholder="Search song (e.g., 月亮代表我的心, yue liang dai biao wo de xin, Teresa Teng)" />
+			<!-- ADDED: Wrapper for input and clear button -->
+			<div class="search-input-wrapper">
+				<input type="text" v-model="searchQuery" @keyup.enter="handleSearch"
+					placeholder="Search song (e.g., 月亮代表我的心, yue liang dai biao wo de xin, Teresa Teng)" ref="searchInput" />
+				<!-- ADDED: Clear Button -->
+				<button v-if="searchQuery" @click="clearSearchQuery" class="clear-search-button" title="Clear search"
+					type="button">✕</button>
+			</div>
 			<button @click="handleSearch" :disabled="isLoadingSearch || isLoadingGuess || !searchQuery">
 				<span v-if="isLoadingGuess">Checking Query...</span>
 				<span v-else-if="isLoadingSearch">Searching...</span>
@@ -31,14 +37,20 @@
 			</button>
 		</div>
 
-		<!-- Search Guess Feedback -->
-		<div v-if="isLoadingGuess && !isLoadingSearch" class="status-messages">
-			<div class="loading">Checking query interpretation...</div>
+		<!-- Status Messages Below Search (Guessing/Searching) -->
+		<div v-if="isLoadingGuess || (isLoadingSearch && !isLoadingGuess) || guessedSearchQuery"
+			class="status-messages status-messages-top">
+			<!-- Search Guess Feedback -->
+			<div v-if="isLoadingGuess && !isLoadingSearch" class="loading">Checking query interpretation...</div>
+			<div v-if="guessedSearchQuery && !isLoadingSearch && !isLoadingGuess" class="search-guess-feedback">
+				Showing results for "<b>{{ guessedSearchQuery }}</b>".
+				Search for "<button @click="searchOriginalQuery" class="link-button">{{ originalSearchQuery }}</button>"
+				instead?
+			</div>
+			<!-- LRCLib Search Loading (only if not guessing) -->
+			<div v-if="isLoadingSearch && !isLoadingGuess" class="loading">Searching LRCLIB...</div>
 		</div>
-		<div v-if="guessedSearchQuery && !isLoadingSearch && !isLoadingGuess" class="search-guess-feedback">
-			Showing results for "<b>{{ guessedSearchQuery }}</b>".
-			Search for "<button @click="searchOriginalQuery" class="link-button">{{ originalSearchQuery }}</button>" instead?
-		</div>
+
 
 		<!-- NO RESULTS MESSAGE AREA -->
 		<div
@@ -139,11 +151,9 @@
 		</div>
 
 
-		<!-- Status Message Area (Conditional Rendering at Bottom) -->
-		<div v-if="isLoadingSearch || isLoadingLyrics || isLoadingConversion || errorMessage"
-			class="status-messages status-messages-bottom">
-			<!-- Loading messages (excluding guess loading which is moved up) -->
-			<div v-if="isLoadingSearch && !isLoadingGuess" class="loading">Searching LRCLIB...</div>
+		<!-- Status Message Area (Bottom - Loading/Conversion/Errors) -->
+		<div v-if="isLoadingLyrics || isLoadingConversion || errorMessage" class="status-messages status-messages-bottom">
+			<!-- Loading messages (Lyrics & Conversion) -->
 			<div v-if="isLoadingLyrics" class="loading">Loading lyrics...</div>
 			<div v-if="isLoadingConversion" class="loading">
 				Processing lyrics... {{ conversionProgress }}
@@ -152,30 +162,34 @@
 			<div v-if="errorMessage" class="error">{{ errorMessage }}</div>
 		</div>
 
-		<!-- Back to Results Button Area (Conditional Rendering) -->
+		<!-- Bottom Buttons Area (Back, Back to Top) -->
 		<div v-if="selectedSong && !isLoadingSearch && !isLoadingLyrics && !isLoadingConversion"
-			class="back-to-results-area">
-			<button @click="goBackToSearch" class="back-to-results-button">
-				← Back to Results / History
+			class="bottom-buttons-area">
+			<button @click="goBackToSearch" class="back-button">
+				← Back
+			</button>
+			<button @click="scrollToTop" class="back-to-top-button">
+				↑ Back to Top
 			</button>
 		</div>
 
 		<!-- Footer -->
 		<footer class="app-footer">
-			<p>Created by <a href="https://linjin.me" target="_blank">Jin</a>, 2025, using Gemini 2.5 Pro Preview 03-25.</p> 
-			<p>Powered by: LRCLIB API, Google Gemini Flash, OpenCC-JS, tiny-pinyin.</p>
+			<p>Created by <a href="https://linjin.me" target="_blank">Jin</a>, 2025, using Gemini 2.5 Pro Preview 03-25.</p>
+			<p>Powered by: LRCLIB API, Gemini Flash 2.0, OpenCC-JS, tiny-pinyin.</p>
 		</footer>
 
 	</div> <!-- End .karaoke-app -->
 </template>
 
 <script setup>
-import { ref, onMounted, watch, nextTick } from 'vue';
+import { ref, onMounted, onUnmounted, watch, nextTick } from 'vue';
 import * as OpenCC from 'opencc-js'; // Ensure OpenCC is installed: npm install opencc-js
 import pinyin from 'tiny-pinyin';   // Ensure tiny-pinyin is installed: npm install tiny-pinyin
 
 // --- Reactive State ---
 const geminiApiKey = ref('');
+const searchInput = ref(null); // Ref for the search input 
 const searchQuery = ref('');
 const searchResults = ref([]);
 const selectedSong = ref(null);
@@ -185,6 +199,7 @@ const showApiKeyInput = ref(false);
 const originalSearchQuery = ref(''); // Store original query if guess is used
 const guessedSearchQuery = ref(''); // Store guessed query if guess is used
 const noResultsFoundMessage = ref(''); // For specific "no results" message
+const lastSearchedQuery = ref(''); // Store the actual query used for the last successful search
 
 const isLoadingSearch = ref(false);     // Loading LRCLIB results
 const isLoadingLyrics = ref(false);     // Loading lyrics text from LRCLIB
@@ -198,8 +213,8 @@ const currentAbortController = ref(null);
 
 // --- Constants ---
 const LRCLIB_BASE_URL = 'https://lrclib.net';
-const GEMINI_API_URL_STREAMING = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:streamGenerateContent'; // Keep user's model
-const GEMINI_API_URL_NON_STREAMING = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent'; // Keep user's model
+const GEMINI_API_URL_STREAMING = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:streamGenerateContent'; // DO NOT CHANGE MODEL/VERSION
+const GEMINI_API_URL_NON_STREAMING = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent'; // DO NOT CHANGE MODEL/VERSION
 const CHINESE_REGEX = /[\u4E00-\u9FFF\u3400-\u4DBF]/; // Basic check for any CJK Unified Ideograph
 const SINGER_TAG_REGEX = /^(\[[^\]]+?\]:?\s*)/; // Regex to find tag at start: [TAG] or [TAG]: potentially followed by space
 const MAX_HISTORY = 20;
@@ -239,17 +254,18 @@ function abortCurrentOperation(reason = 'User initiated abort') {
 		currentAbortController.value.abort(reason);
 		currentAbortController.value = null;
 	}
+	// Reset all loading flags on abort
 	isLoadingSearch.value = false;
 	isLoadingLyrics.value = false;
 	isLoadingConversion.value = false;
-	isLoadingGuess.value = false; // Also abort guess
+	isLoadingGuess.value = false;
 	conversionProgress.value = '';
 	errorMessage.value = ''; // Clear general error on abort
 	noResultsFoundMessage.value = ''; // Clear no results message on abort
-	// Keep errorMessage visible if it was set before abort unless cleared elsewhere
 }
 
 async function initializeOpenCC(type = 'tw2cn') {
+	// Same implementation as before...
 	if (type === 'tw2cn' && !openccConverter) {
 		try {
 			conversionProgress.value = '(Initializing TW->CN converter...)';
@@ -265,11 +281,8 @@ async function initializeOpenCC(type = 'tw2cn') {
 		}
 	} else if (type === 'cn2t' && !openccS2TConverter) {
 		try {
-			// Don't overwrite conversionProgress if lyrics conversion is happening
-			// maybe just console log it
 			console.log("Initializing CN->T converter...");
 			await nextTick();
-			// Use s2t (Simplified to Traditional) which is generally robust
 			openccS2TConverter = await OpenCC.Converter({ from: 'cn', to: 't' });
 			console.log("OpenCC converter initialized (cn -> t).");
 		} catch (err) {
@@ -281,10 +294,8 @@ async function initializeOpenCC(type = 'tw2cn') {
 	}
 }
 
-
-// --- Local Conversion Function ---
-
 async function tryLocalConversion(plainLyrics) {
+	// Same implementation as before...
 	console.log("Attempting local conversion...");
 	if (!pinyin.isSupported()) {
 		console.warn("Tiny-pinyin not supported in this environment.");
@@ -295,7 +306,6 @@ async function tryLocalConversion(plainLyrics) {
 	try {
 		await initializeOpenCC('tw2cn'); // Ensure converter is ready
 		if (!openccConverter) {
-			// Error message was set by initializeOpenCC
 			return null; // Signal failure: Can't simplify locally
 		}
 	} catch (initErr) {
@@ -315,7 +325,6 @@ async function tryLocalConversion(plainLyrics) {
 		await nextTick();
 
 		for (let i = 0; i < lines.length; i++) {
-			// Abort check inside loop
 			if (currentAbortController.value?.signal?.aborted) {
 				console.log("Local conversion aborted mid-process.");
 				throw new DOMException('Local conversion aborted', 'AbortError');
@@ -325,20 +334,17 @@ async function tryLocalConversion(plainLyrics) {
 			let currentLineText = line;
 			let singerTag = null;
 
-			// Extract singer tag using regex
 			const tagMatch = currentLineText.match(SINGER_TAG_REGEX);
 			if (tagMatch) {
-				singerTag = tagMatch[1].trim(); // Extract the tag, remove trailing space if any
-				currentLineText = currentLineText.substring(tagMatch[0].length); // Get text after tag
+				singerTag = tagMatch[1].trim();
+				currentLineText = currentLineText.substring(tagMatch[0].length);
 			}
 
 			const items = [];
 			for (const char of currentLineText) {
 				let pinyinResult = null;
-				// Use regex to test if it's a CJK character likely handled by pinyin
 				if (CHINESE_REGEX.test(char)) {
 					const result = pinyin.convertToPinyin(char, { toneType: 'symbol', type: 'string' });
-					// tiny-pinyin returns the original char if it can't convert
 					if (result !== char) {
 						pinyinResult = String(result).toLowerCase();
 					}
@@ -349,13 +355,12 @@ async function tryLocalConversion(plainLyrics) {
 			processedLines.push({
 				items,
 				singerTag,
-				originalText: currentLineText // Store text *after* tag removal
+				originalText: currentLineText
 			});
 
-			// Update progress indicator periodically
 			if ((i + 1) % 10 === 0 || i === totalLines - 1) {
 				conversionProgress.value = `(Processing Pinyin ${i + 1}/${totalLines} lines...)`;
-				await nextTick(); // Allow UI to update during processing
+				await nextTick();
 			}
 		}
 
@@ -365,19 +370,32 @@ async function tryLocalConversion(plainLyrics) {
 	} catch (error) {
 		if (error.name === 'AbortError') {
 			console.log("Local conversion caught abort signal.");
-			// No specific error message needed, handled by caller
 		} else {
 			console.error("Local conversion process failed:", error);
 			errorMessage.value = `Local conversion failed: ${error.message}`;
 		}
-		return null; // Signal failure (including abort)
+		return null;
 	}
+}
+
+function clearSearchQuery() {
+	searchQuery.value = '';
+	// Optional: Focus the input after clearing
+	// nextTick ensures the input is visible if it was hidden by v-if logic elsewhere (unlikely here)
+	nextTick(() => {
+		searchInput.value?.focus();
+	});
+	// Maybe clear related states if needed? Usually not required for just clearing input.
+	// originalSearchQuery.value = '';
+	// guessedSearchQuery.value = '';
+	// noResultsFoundMessage.value = '';
+	// searchResults.value = []; // Decide if clearing should also clear results/messages
 }
 
 // --- API Functions (LRCLIB & Gemini) ---
 
-// New function for Gemini Query Guessing
 async function getChineseTitleGuess(query, apiKey, signal) {
+	// Same implementation as before...
 	if (!apiKey) {
 		console.warn("Gemini API Key not provided for query guessing.");
 		return { guessedTitle: null, originalQuery: query }; // Cannot guess without key
@@ -404,11 +422,9 @@ async function getChineseTitleGuess(query, apiKey, signal) {
 		generationConfig: {
 			response_mime_type: "application/json",
 			response_schema: GEMINI_GUESS_SCHEMA,
-			temperature: 0.1, // Low temperature for more deterministic guessing
-			topP: 0.8,
-			topK: 10
+			temperature: 0.1
 		},
-		safetySettings: [ // Keep permissive safety settings
+		safetySettings: [
 			{ category: "HARM_CATEGORY_HARASSMENT", threshold: "BLOCK_NONE" },
 			{ category: "HARM_CATEGORY_HATE_SPEECH", threshold: "BLOCK_NONE" },
 			{ category: "HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold: "BLOCK_NONE" },
@@ -432,53 +448,31 @@ async function getChineseTitleGuess(query, apiKey, signal) {
 			try { errorJson = JSON.parse(errorBodyText); } catch (e) { /* ignore */ }
 			const geminiMessage = errorJson.error?.message || 'Unknown error during guess';
 			let friendlyMessage = `Gemini guess error (${response.status} ${response.statusText}). ${geminiMessage}`;
-			// Add specific error checks like in streamProcessLyricsChunk if needed
 			throw new Error(friendlyMessage);
 		}
 
 		const data = await response.json();
-
-		// Extract text response (non-streaming)
 		const candidate = data?.candidates?.[0];
 		if (!candidate?.content?.parts?.[0]?.text) {
-			// Check for blocked content or other issues
 			const finishReason = candidate?.finishReason;
 			const safetyRatings = candidate?.safetyRatings;
 			const promptFeedback = data.promptFeedback;
-
-			if (promptFeedback?.blockReason) {
-				throw new Error(`Gemini blocked guess prompt: ${promptFeedback.blockReason}`);
-			}
-			if (safetyRatings?.some(r => r.blocked)) {
-				const blockedReason = safetyRatings.find(r => r.blocked)?.category || 'Unknown Safety Category';
-				throw new Error(`Gemini blocked guess response due to safety settings (${blockedReason}).`);
-			}
-			if (finishReason && finishReason !== 'STOP') {
-				throw new Error(`Guess generation stopped unexpectedly: ${finishReason}`);
-			}
-			// If no text and no specific error, assume parsing failed or unexpected structure
+			if (promptFeedback?.blockReason) throw new Error(`Gemini blocked guess prompt: ${promptFeedback.blockReason}`);
+			if (safetyRatings?.some(r => r.blocked)) throw new Error(`Gemini blocked guess response due to safety settings (${safetyRatings.find(r => r.blocked)?.category || 'Unknown'}).`);
+			if (finishReason && finishReason !== 'STOP') throw new Error(`Guess generation stopped unexpectedly: ${finishReason}`);
 			throw new Error("Invalid response structure from Gemini guess API.");
 		}
 
 		const jsonText = candidate.content.parts[0].text.trim();
-		// Basic cleanup for potential markdown fences, although schema should prevent it
 		let cleanedJsonText = jsonText;
-		if (cleanedJsonText.startsWith('```json')) {
-			cleanedJsonText = cleanedJsonText.substring(7).trimStart();
-		}
-		if (cleanedJsonText.endsWith('```')) {
-			cleanedJsonText = cleanedJsonText.substring(0, cleanedJsonText.length - 3).trimEnd();
-		}
-
+		if (cleanedJsonText.startsWith('```json')) cleanedJsonText = cleanedJsonText.substring(7).trimStart();
+		if (cleanedJsonText.endsWith('```')) cleanedJsonText = cleanedJsonText.substring(0, cleanedJsonText.length - 3).trimEnd();
 		const result = JSON.parse(cleanedJsonText);
 
 		if (result && typeof result.original_query === 'string') {
-			const guessedTitle = result.guessed_traditional_chinese_title || null; // Ensure null if empty/missing
+			const guessedTitle = result.guessed_traditional_chinese_title || null;
 			console.log("Gemini guess result:", guessedTitle ? `Guessed: "${guessedTitle}"` : "No guess made.");
-			return {
-				guessedTitle: guessedTitle,
-				originalQuery: result.original_query // Use original_query from response for consistency
-			};
+			return { guessedTitle: guessedTitle, originalQuery: result.original_query };
 		} else {
 			throw new Error("Parsed JSON from guess API missing required fields.");
 		}
@@ -495,36 +489,24 @@ async function getChineseTitleGuess(query, apiKey, signal) {
 	}
 }
 
-
 async function searchSongs(queryToSearch) {
-	// Now accepts the final query to use for searching LRCLib
+	// Same implementation as before...
 	if (!queryToSearch) return;
-	// Abort logic is now handled primarily by handleSearch before calling this
 	isLoadingSearch.value = true;
-	errorMessage.value = ''; // Clear general errors specific to search phase
-	noResultsFoundMessage.value = ''; // Clear specific no results message
-	// searchResults.value = []; // Moved to handleSearch
-	// selectedSong.value = null; // Don't reset selected song here, might clear lyrics view too early
-	// processedLyrics.value = null;
+	errorMessage.value = '';
+	noResultsFoundMessage.value = '';
 
-	let controller = null;
-	// Use the existing controller if passed down, otherwise create one? No, controller managed by caller.
 	const signal = currentAbortController.value?.signal;
 	if (!signal) {
 		console.warn("No abort signal available for searchSongs call.");
-		// Should not happen if called correctly from handleSearch
 		const tempController = new AbortController();
 		signal = tempController.signal;
 	}
 
 	try {
-		// Controller setup now done in handleSearch
-		// controller = new AbortController();
-		// currentAbortController.value = controller;
-
 		const url = `${LRCLIB_BASE_URL}/api/search?q=${encodeURIComponent(queryToSearch)}`;
 		console.log("Searching LRCLIB with query:", queryToSearch);
-		const response = await fetch(url, { signal }); // Use signal from caller
+		const response = await fetch(url, { signal });
 
 		if (!response.ok) {
 			throw new Error(`LRCLIB search failed: ${response.statusText} (Status: ${response.status})`);
@@ -532,24 +514,20 @@ async function searchSongs(queryToSearch) {
 		const data = await response.json();
 
 		if (!signal.aborted) {
-			// Check if the query used for this search matches the *current* input box value OR the guessed value.
-			// This prevents displaying results from an outdated search if the user typed quickly.
 			const currentEffectiveQuery = guessedSearchQuery.value || searchQuery.value;
-			if (queryToSearch === currentEffectiveQuery) {
+			// Make comparison more robust by comparing against lastSearchedQuery
+			if (queryToSearch === lastSearchedQuery.value) {
 				searchResults.value = data || [];
 				if (searchResults.value.length === 0) {
-					// SET THE SPECIFIC MESSAGE HERE
 					if (guessedSearchQuery.value && originalSearchQuery.value) {
 						noResultsFoundMessage.value = `No results found for guessed query "${guessedSearchQuery.value}". Try searching for "${originalSearchQuery.value}" or refining your search.`;
 					} else {
 						noResultsFoundMessage.value = `No results found for "${queryToSearch}". Try different keywords.`;
 					}
-					// DO NOT SET errorMessage.value here
 				}
 			} else {
-				console.log("Search results received, but query has changed. Discarding.");
+				console.log("Search results received, but query context has changed. Discarding.");
 			}
-
 		} else {
 			console.log("LRCLIB search aborted before processing results.");
 		}
@@ -558,65 +536,68 @@ async function searchSongs(queryToSearch) {
 			console.log('LRCLIB search fetch aborted successfully.');
 		} else {
 			console.error('Error searching songs:', error);
-			// Only set error if not aborted and query still matches
-			const currentEffectiveQuery = guessedSearchQuery.value || searchQuery.value;
-			if (queryToSearch === currentEffectiveQuery) {
-				// Set generic errorMessage for actual fetch/network errors
+			// Only set error if not aborted and query still matches last search attempt
+			if (queryToSearch === lastSearchedQuery.value) {
 				errorMessage.value = `Error searching songs: ${error.message}`;
 			}
 		}
 	} finally {
-		// --- FIX 1: Simplified finally block ---
-		// If this search operation completed (wasn't aborted externally before finishing)
-		// and this specific fetch attempt wasn't aborted internally, clear the loading flag.
-		// The abortCurrentOperation in selectSong or handleSearch handles clearing flags on external aborts.
 		if (!signal.aborted) {
-			// Check if the *current* active controller signal is different. If it is,
-			// it means a new operation started, so don't touch the loading state here,
-			// let the new operation manage it.
-			if (!currentAbortController.value || currentAbortController.value.signal === signal) {
+			// If the current active controller is for *this* operation, clear loading.
+			if (currentAbortController.value && currentAbortController.value.signal === signal) {
+				isLoadingSearch.value = false;
+			} else if (!currentAbortController.value) {
+				// If no controller is active (e.g., search finished normally), clear loading.
 				isLoadingSearch.value = false;
 			} else {
 				console.log("SearchSongs finished, but a newer operation is active. Loading state managed elsewhere.");
 			}
 		}
-		// Controller cleanup is handled by the caller (handleSearch)
+		// Controller cleanup handled by handleSearch or abortCurrentOperation
 	}
 }
 
-
 async function getLyrics(songId, signal) {
+	// Same implementation as before...
 	errorMessage.value = '';
 	try {
 		const url = `${LRCLIB_BASE_URL}/api/get/${songId}`;
-		const response = await fetch(url, { signal }); // Pass signal
+		const response = await fetch(url, { signal });
 
 		if (response.status === 404) {
 			console.warn(`Lyrics not found in LRCLIB for ID: ${songId}`);
-			return { plainLyrics: null, syncedLyrics: null, instrumental: false }; // Indicate not found clearly
+			return { plainLyrics: null, syncedLyrics: null, instrumental: false };
 		}
 		if (!response.ok) {
 			throw new Error(`LRCLIB get failed: ${response.statusText} (Status: ${response.status})`);
 		}
 		const data = await response.json();
-		return data; // Contains plainLyrics, syncedLyrics, instrumental etc.
+		// Add song details to the returned data if available
+		const songDetails = {
+			trackName: data.trackName,
+			artistName: data.artistName,
+			albumName: data.albumName,
+			duration: data.duration
+		};
+		return { ...data, ...songDetails }; // Contains plainLyrics, syncedLyrics, instrumental, and song details
+
 	} catch (error) {
 		if (error.name === 'AbortError') {
 			console.log('Get lyrics fetch aborted successfully.');
-			return { aborted: true }; // Specific indicator for abort
+			return { aborted: true };
 		} else {
 			console.error('Error getting lyrics:', error);
 			errorMessage.value = `Error fetching lyrics: ${error.message}`;
-			return null; // Indicate general failure
+			return null;
 		}
 	}
 }
 
 // --- Gemini Streaming / Fallback Conversion ---
 function transformRawLineData(lineData, originalLineText = "??") {
+	// Same implementation as before...
 	if (!lineData || typeof lineData !== 'object' || !Array.isArray(lineData.chars) || !Array.isArray(lineData.pinyins) || typeof lineData.singerTag === 'undefined') {
 		console.warn(`Invalid line structure received from API:`, lineData, `Original line approx: "${originalLineText}"`);
-		// Return a structure that can be rendered, indicating error
 		return { items: [{ char: `[Invalid API Data for line: ${originalLineText}]`, pinyin: null }], singerTag: null, originalText: `[Invalid API Data] ${originalLineText}` };
 	}
 
@@ -633,34 +614,20 @@ function transformRawLineData(lineData, originalLineText = "??") {
 		const pinyin = (i < lineData.pinyins.length && (typeof lineData.pinyins[i] === 'string' || lineData.pinyins[i] === null)) ? lineData.pinyins[i] : null;
 		items.push({ char, pinyin });
 	}
-
-	// Reconstruct original text *from the API's perspective* for debugging/consistency
-	// The originalText field will now hold this reconstructed version if Gemini was used.
 	const reconstructedOriginal = lineData.chars.join('');
-
-	// Handle genuinely empty lines from API that might have resulted in singerTag: null, chars: [], pinyins: []
-	// The originalText field is based on API response, not original input here.
-	// Let's refine the check for empty lines returned by API vs invalid data
 	if (lineData.chars.length === 0 && lineData.pinyins.length === 0) {
-		// If the API explicitly returned empty arrays, respect that, keeping the tag if present
 		return { items: [], singerTag: singerTag, originalText: "" };
 	}
-
 	return { items, singerTag, originalText: reconstructedOriginal };
 }
 
-
 async function streamProcessLyricsChunk(lyricsChunkText, apiKey, schema, abortSignal, onLinesReceived, onError, onComplete) {
+	// Same implementation as before...
 	if (!lyricsChunkText || !lyricsChunkText.trim()) {
-		// console.log("Skipping empty lyrics chunk for streaming.");
-		onComplete();
-		return;
+		onComplete(); return;
 	}
 	if (abortSignal.aborted) {
-		console.log("Skipping chunk processing as operation was already aborted.");
-		onError(new DOMException('Operation aborted before chunk processing', 'AbortError'));
-		onComplete();
-		return;
+		onError(new DOMException('Operation aborted before chunk processing', 'AbortError')); onComplete(); return;
 	}
 
 	let accumulatedJsonText = '';
@@ -669,7 +636,6 @@ async function streamProcessLyricsChunk(lyricsChunkText, apiKey, schema, abortSi
 	let finalError = null;
 	let processedLineCount = 0;
 
-	// NOTE: Prompt explicitly asks for Simplified Chinese output in chars array now.
 	const prompt = `
     Analyze the following chunk of song lyrics line by line. Your output MUST be ONLY the JSON object matching the schema.
     For each line in this chunk:
@@ -699,11 +665,9 @@ async function streamProcessLyricsChunk(lyricsChunkText, apiKey, schema, abortSi
 			generationConfig: {
 				response_mime_type: "application/json",
 				response_schema: schema,
-				temperature: 0.2, // Slightly lower temperature for consistency
-				topP: 0.9,
-				topK: 20
+				temperature: 0.2
 			},
-			safetySettings: [ // Keep permissive safety settings
+			safetySettings: [
 				{ category: "HARM_CATEGORY_HARASSMENT", threshold: "BLOCK_NONE" },
 				{ category: "HARM_CATEGORY_HATE_SPEECH", threshold: "BLOCK_NONE" },
 				{ category: "HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold: "BLOCK_NONE" },
@@ -711,124 +675,61 @@ async function streamProcessLyricsChunk(lyricsChunkText, apiKey, schema, abortSi
 			]
 		};
 		const requestUrl = `${GEMINI_API_URL_STREAMING}?key=${apiKey}&alt=sse`;
+		const response = await fetch(requestUrl, { method: 'POST', headers: { 'Content-Type': 'application/json', }, body: JSON.stringify(requestBody), signal: abortSignal });
 
-		const response = await fetch(requestUrl, {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json', },
-			body: JSON.stringify(requestBody),
-			signal: abortSignal // Pass the signal to fetch
-		});
-
-		// Error handling for fetch response (status codes, etc.)
 		if (!response.ok) {
-			let errorBodyText = await response.text();
-			console.error("Gemini Fetch Error Response Body:", errorBodyText);
-			let errorJson = {};
-			try { errorJson = JSON.parse(errorBodyText); } catch (e) { /* ignore */ }
-			const geminiMessage = errorJson.error?.message || 'Unknown error';
-			let friendlyMessage = `Gemini API error (${response.status} ${response.statusText}). ${geminiMessage}`;
-
-			if (response.status === 400 && errorBodyText.includes("API_KEY_INVALID")) {
-				friendlyMessage = `Invalid Gemini API Key. Please check and re-enter.`;
-			} else if (response.status === 403) {
-				friendlyMessage = `Permission denied. Ensure the Gemini API is enabled for your key/project.`;
-			} else if (response.status === 429) {
-				friendlyMessage = `Rate limit exceeded (Too many requests). Please wait and try again.`;
-			} else if (response.status === 400) {
-				friendlyMessage = `Gemini API Bad Request (${response.status}): ${geminiMessage}`;
-				if (errorBodyText.includes("schema")) friendlyMessage += " (Check schema/prompt)";
-			} else if (response.status >= 500) {
-				friendlyMessage = `Gemini server error (${response.status}). Please try again later.`;
-			}
+			let errorBodyText = await response.text(); console.error("Gemini Fetch Error Response Body:", errorBodyText);
+			let errorJson = {}; try { errorJson = JSON.parse(errorBodyText); } catch (e) { /* ignore */ }
+			const geminiMessage = errorJson.error?.message || 'Unknown error'; let friendlyMessage = `Gemini API error (${response.status} ${response.statusText}). ${geminiMessage}`;
+			if (response.status === 400 && errorBodyText.includes("API_KEY_INVALID")) friendlyMessage = `Invalid Gemini API Key. Please check and re-enter.`;
+			else if (response.status === 403) friendlyMessage = `Permission denied. Ensure the Gemini API is enabled for your key/project.`;
+			else if (response.status === 429) friendlyMessage = `Rate limit exceeded. Please wait and try again.`;
+			else if (response.status === 400) friendlyMessage = `Gemini API Bad Request (${response.status}): ${geminiMessage}`;
+			else if (response.status >= 500) friendlyMessage = `Gemini server error (${response.status}). Please try again later.`;
 			throw new Error(friendlyMessage);
 		}
-
 		if (!response.body) throw new Error("Response body is null (Streaming)");
 
-		// Process SSE stream
 		const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
-		let done = false;
-		let currentBuffer = '';
+		let done = false; let currentBuffer = '';
 
 		while (!done) {
-			if (abortSignal.aborted) {
-				reader.cancel('Operation aborted by user');
-				throw new DOMException('Operation aborted during streaming', 'AbortError');
-			}
-
-			const { value, done: streamDone } = await reader.read();
-			done = streamDone;
-
+			if (abortSignal.aborted) { reader.cancel('Operation aborted by user'); throw new DOMException('Operation aborted during streaming', 'AbortError'); }
+			const { value, done: streamDone } = await reader.read(); done = streamDone;
 			if (value) {
-				currentBuffer += value;
-				// Look for complete SSE messages (end with \n\n)
-				const messageBoundary = "\n\n";
-				let boundaryIndex;
-
+				currentBuffer += value; const messageBoundary = "\n\n"; let boundaryIndex;
 				while ((boundaryIndex = currentBuffer.indexOf(messageBoundary)) !== -1) {
-					const message = currentBuffer.substring(0, boundaryIndex);
-					currentBuffer = currentBuffer.substring(boundaryIndex + messageBoundary.length);
-
+					const message = currentBuffer.substring(0, boundaryIndex); currentBuffer = currentBuffer.substring(boundaryIndex + messageBoundary.length);
 					if (abortSignal.aborted) break;
-
 					const lines = message.split('\n');
 					for (const line of lines) {
 						if (line.startsWith('data:')) {
-							const jsonDataChunk = line.substring(5).trim();
-							if (!jsonDataChunk) continue;
-
+							const jsonDataChunk = line.substring(5).trim(); if (!jsonDataChunk) continue;
 							try {
-								const chunkData = JSON.parse(jsonDataChunk);
-								const textContent = chunkData.candidates?.[0]?.content?.parts?.[0]?.text;
-
+								const chunkData = JSON.parse(jsonDataChunk); const textContent = chunkData.candidates?.[0]?.content?.parts?.[0]?.text;
 								if (textContent !== undefined && textContent !== null) {
 									accumulatedJsonText += textContent;
-
-									// Attempt incremental parsing to update UI faster
 									try {
 										let potentialJsonString = accumulatedJsonText.trim();
-										// Minimal cleanup (more robust cleanup done at the end)
 										if (potentialJsonString.startsWith('{') && potentialJsonString.endsWith('}')) {
-
 											const linesMatch = potentialJsonString.match(/"lines"\s*:\s*(\[.*)/s);
 											if (linesMatch && linesMatch[1]) {
-												let linesArrayString = linesMatch[1];
-												// Find the probable end of the array (could be tricky with nested strings)
-												// Simplified approach: Look for last ']' before potential closing '}'
-												const lastBracketIndex = linesArrayString.lastIndexOf(']');
+												let linesArrayString = linesMatch[1]; const lastBracketIndex = linesArrayString.lastIndexOf(']');
 												if (lastBracketIndex > 0) {
 													let arraySegment = linesArrayString.substring(0, lastBracketIndex + 1);
-
-													// Simple regex to find complete objects within the array segment
-													// Adjusted Regex to handle potential nulls and varying whitespace better
 													const objectRegex = /\{"singerTag":(?:null|".*?"),"chars":\[.*?],"pinyins":\[.*?]\}\s*(?=,|\s*\])/g;
-													let parseableSegment = '[';
-													let objectsFoundCount = 0;
-													let lastIndex = 0;
-													let match;
-
+													let parseableSegment = '['; let objectsFoundCount = 0; let lastIndex = 0; let match;
 													while ((match = objectRegex.exec(arraySegment)) !== null) {
 														if (match.index >= lastIndex) {
 															try {
 																const tempParsed = JSON.parse(match[0]);
-																// Stricter check: ensure it's an object with expected keys
 																if (tempParsed && typeof tempParsed === 'object' && 'singerTag' in tempParsed && Array.isArray(tempParsed.chars) && Array.isArray(tempParsed.pinyins)) {
-																	if (objectsFoundCount > 0) parseableSegment += ',';
-																	parseableSegment += match[0];
-																	objectsFoundCount++;
-																	lastIndex = match.index + match[0].length;
-																} else {
-																	// console.warn("Incremental parse: Invalid object structure skipped", match[0]);
-																	break; // Stop if invalid object found
-																}
-															} catch (objParseError) {
-																// console.warn("Incremental parse: JSON error in object segment", objParseError, match[0]);
-																break; // Stop if parsing error within object
-															}
+																	if (objectsFoundCount > 0) parseableSegment += ','; parseableSegment += match[0]; objectsFoundCount++; lastIndex = match.index + match[0].length;
+																} else { break; }
+															} catch (objParseError) { break; }
 														}
 													}
 													parseableSegment += ']';
-
 													if (objectsFoundCount > 0) {
 														try {
 															const currentParsedObjects = JSON.parse(parseableSegment);
@@ -836,333 +737,140 @@ async function streamProcessLyricsChunk(lyricsChunkText, apiKey, schema, abortSi
 																const newRawLines = currentParsedObjects.slice(lastProcessedLineIndex + 1);
 																const originalChunkLines = lyricsChunkText.split('\n');
 																const transformedNewLines = newRawLines.map((rawLine, idx) => {
-																	const originalIndexInChunk = lastProcessedLineIndex + 1 + idx;
-																	// Provide context: Use original line text corresponding to this raw line
-																	const originalTextForContext = originalChunkLines[originalIndexInChunk] ?? `[Original Line ${originalIndexInChunk} Not Found]`;
-																	return transformRawLineData(rawLine, originalTextForContext); // Use helper
+																	const originalIndexInChunk = lastProcessedLineIndex + 1 + idx; const originalTextForContext = originalChunkLines[originalIndexInChunk] ?? `[Line ${originalIndexInChunk} Missing]`;
+																	return transformRawLineData(rawLine, originalTextForContext);
 																});
-
-																if (transformedNewLines.length > 0) {
-																	onLinesReceived(transformedNewLines);
-																	lastProcessedLineIndex += transformedNewLines.length;
-																	processedLineCount += transformedNewLines.length;
-																}
+																if (transformedNewLines.length > 0) { onLinesReceived(transformedNewLines); lastProcessedLineIndex += transformedNewLines.length; processedLineCount += transformedNewLines.length; }
 															}
-														} catch (segmentParseError) { /* Incomplete JSON segment, wait for more data */ }
+														} catch (segmentParseError) { /* Incomplete segment */ }
 													}
 												}
 											}
 										}
-									} catch (incrementalParseError) {
-										// Ignore intermediate parse errors, wait for more data
-										// console.warn("Incremental parsing attempt failed:", incrementalParseError);
-									}
-
-								} else { // Handle non-text parts: finishReason, safetyRatings etc.
-									const finishReason = chunkData.candidates?.[0]?.finishReason;
-									const safetyRatings = chunkData.candidates?.[0]?.safetyRatings;
-									const promptFeedback = chunkData.promptFeedback;
-
-									if (promptFeedback?.blockReason) {
-										console.error(`Gemini prompt blocked: ${promptFeedback.blockReason}`, promptFeedback);
-										throw new Error(`Gemini blocked the request: ${promptFeedback.blockReason}`);
-									}
-									if (safetyRatings?.some(r => r.blocked)) {
-										const blockedReason = safetyRatings.find(r => r.blocked)?.category || 'Unknown Safety Category';
-										console.error(`Gemini response blocked due to safety ratings: ${blockedReason}`, safetyRatings);
-										throw new Error(`Gemini blocked the response due to safety settings (${blockedReason}).`);
-									}
-									if (finishReason && finishReason !== 'STOP') {
-										console.warn(`Stream for chunk finished with reason: ${finishReason}`);
-										// Set specific error based on reason
-										if (finishReason === 'MAX_TOKENS') finalError = new Error("Processing stopped on chunk: Maximum response length reached.");
-										else if (finishReason === 'SAFETY') finalError = new Error(`Processing stopped on chunk due to safety settings.`);
-										else finalError = new Error(`Processing chunk stopped unexpectedly: ${finishReason}`);
-									}
-									if (finishReason === 'STOP') {
-										fullResponseReceived = true; // Mark that the stream finished normally
-									}
+									} catch (incrementalParseError) { /* Ignore intermediate errors */ }
+								} else {
+									const finishReason = chunkData.candidates?.[0]?.finishReason; const safetyRatings = chunkData.candidates?.[0]?.safetyRatings; const promptFeedback = chunkData.promptFeedback;
+									if (promptFeedback?.blockReason) { console.error(`Gemini prompt blocked: ${promptFeedback.blockReason}`, promptFeedback); throw new Error(`Gemini blocked the request: ${promptFeedback.blockReason}`); }
+									if (safetyRatings?.some(r => r.blocked)) { const blockedReason = safetyRatings.find(r => r.blocked)?.category || 'Unknown'; console.error(`Gemini response blocked due to safety ratings: ${blockedReason}`, safetyRatings); throw new Error(`Gemini blocked the response due to safety settings (${blockedReason}).`); }
+									if (finishReason && finishReason !== 'STOP') { console.warn(`Stream for chunk finished with reason: ${finishReason}`); if (finishReason === 'MAX_TOKENS') finalError = new Error("Processing chunk stopped: Max length reached."); else if (finishReason === 'SAFETY') finalError = new Error(`Processing chunk stopped due to safety settings.`); else finalError = new Error(`Processing chunk stopped unexpectedly: ${finishReason}`); }
+									if (finishReason === 'STOP') { fullResponseReceived = true; }
 								}
-							} catch (parseError) {
-								console.error(`Error parsing SSE data chunk:`, parseError, `Chunk: "${jsonDataChunk}"`);
-								if (!finalError) finalError = new Error(`Error parsing streaming data: ${parseError.message}`);
-							}
+							} catch (parseError) { console.error(`Error parsing SSE data chunk:`, parseError, `Chunk: "${jsonDataChunk}"`); if (!finalError) finalError = new Error(`Error parsing streaming data: ${parseError.message}`); }
 						}
-					} // end for loop processing lines in message
+					}
 					if (abortSignal.aborted) break;
-				} // end while message boundary found
-
-			} // end if(value)
-
-			if (done) break;
-		} // End while(!done)
-
-		// Final processing after stream ends or is aborted
+				}
+			}
+		}
 		let finalParsedLines = [];
-		if (!finalError && accumulatedJsonText && !abortSignal.aborted) { // Only parse if no error and not aborted
-			// Clean up potential markdown fences
+		if (!finalError && accumulatedJsonText && !abortSignal.aborted) {
 			accumulatedJsonText = accumulatedJsonText.trim();
 			if (accumulatedJsonText.startsWith('```json')) accumulatedJsonText = accumulatedJsonText.substring(7).trimStart();
 			if (accumulatedJsonText.endsWith('```')) accumulatedJsonText = accumulatedJsonText.substring(0, accumulatedJsonText.length - 3).trimEnd();
-
 			if (accumulatedJsonText) {
 				try {
 					const finalResult = JSON.parse(accumulatedJsonText);
-					if (finalResult && finalResult.lines && Array.isArray(finalResult.lines)) {
-						finalParsedLines = finalResult.lines; // Get the final array
-					} else {
-						console.error("Final JSON structure incorrect for chunk:", finalResult);
-						if (!finalError) finalError = new Error("Received invalid final JSON structure from API for chunk.");
-					}
-				} catch (finalParseError) {
-					console.error("!!! Failed to parse FINAL accumulated JSON for chunk !!!", finalParseError);
-					console.error("Final Accumulated Text for chunk:", `"${accumulatedJsonText}"`);
-					if (!finalError) finalError = new Error(`Failed to parse final API response for chunk: ${finalParseError.message}`);
-				}
+					if (finalResult?.lines && Array.isArray(finalResult.lines)) { finalParsedLines = finalResult.lines; }
+					else { console.error("Final JSON structure incorrect:", finalResult); if (!finalError) finalError = new Error("Invalid final JSON structure from API."); }
+				} catch (finalParseError) { console.error("!!! Failed to parse FINAL JSON !!!", finalParseError, `Text: "${accumulatedJsonText}"`); if (!finalError) finalError = new Error(`Failed to parse final API response: ${finalParseError.message}`); }
 			}
 		}
-
-		// Send any remaining lines parsed from the final blob if successful and not aborted
 		if (!finalError && !abortSignal.aborted && finalParsedLines.length > lastProcessedLineIndex + 1) {
 			const newRawLines = finalParsedLines.slice(lastProcessedLineIndex + 1);
-			const originalChunkLines = lyricsChunkText.split('\n'); // For context
+			const originalChunkLines = lyricsChunkText.split('\n');
 			const transformedNewLines = newRawLines.map((rawLine, idx) => {
-				const originalIndexInChunk = lastProcessedLineIndex + 1 + idx;
-				// Provide context: Use original line text corresponding to this raw line
-				const originalTextForContext = originalChunkLines[originalIndexInChunk] ?? `[Original Line ${originalIndexInChunk} Not Found]`;
-				return transformRawLineData(rawLine, originalTextForContext); // Use helper
+				const originalIndexInChunk = lastProcessedLineIndex + 1 + idx; const originalTextForContext = originalChunkLines[originalIndexInChunk] ?? `[Line ${originalIndexInChunk} Missing]`;
+				return transformRawLineData(rawLine, originalTextForContext);
 			});
-			if (transformedNewLines.length > 0) {
-				onLinesReceived(transformedNewLines); // Send final lines
-				lastProcessedLineIndex += transformedNewLines.length;
-				processedLineCount += transformedNewLines.length;
-			}
+			if (transformedNewLines.length > 0) { onLinesReceived(transformedNewLines); lastProcessedLineIndex += transformedNewLines.length; processedLineCount += transformedNewLines.length; }
 		}
-
-		// Check line count consistency (optional warning)
 		const inputChunkLineCount = lyricsChunkText.split('\n').length;
 		if (!finalError && !abortSignal.aborted && (processedLineCount < inputChunkLineCount) && fullResponseReceived) {
-			// This might happen if API omits trailing empty lines, usually benign
-			// console.warn(`Processed ${processedLineCount} lines via API, but input chunk had ${inputChunkLineCount}. Potential minor truncation or parsing issue in chunk.`);
+			// console.warn(`Processed ${processedLineCount} lines via API, but input chunk had ${inputChunkLineCount}.`);
 		}
-
 	} catch (error) {
-		// Catch fetch errors, including AbortError from fetch or thrown during streaming
-		if (error.name === 'AbortError') {
-			console.log('Stream processing aborted for chunk.');
-			if (!finalError) finalError = error; // Store the abort error
-		} else {
-			console.error('!!! Error in streamProcessLyricsChunk Execution !!!:', error);
-			if (!finalError) finalError = error; // Store other errors
-		}
-	} finally {
-		if (finalError) {
-			onError(finalError); // Report final error (could be AbortError or other)
-		}
-		onComplete(); // Always call complete
-	}
+		if (error.name === 'AbortError') { console.log('Stream processing aborted for chunk.'); if (!finalError) finalError = error; }
+		else { console.error('!!! Error in streamProcessLyricsChunk !!!:', error); if (!finalError) finalError = error; }
+	} finally { if (finalError) { onError(finalError); } onComplete(); }
 }
 
-
-// Gemini Fallback Conversion - called ONLY if local fails or API key is forced
 async function convertChineseLyricsViaGemini(plainLyrics) {
-	// Check for API key *before* proceeding
+	// Same implementation as before...
 	if (!geminiApiKey.value) {
 		errorMessage.value = "Local processing failed. Please enter your Gemini API Key for cloud conversion fallback.";
-		// Keep existing processedLyrics (likely null or showing plain text if local failed early)
-		showApiKeyInput.value = true;
-		isLoadingConversion.value = false; // Stop loading indicator
-		conversionProgress.value = '(API Key Required)';
-		return; // Stop processing
+		showApiKeyInput.value = true; isLoadingConversion.value = false; conversionProgress.value = '(API Key Required)'; return;
 	}
-
 	const signal = currentAbortController.value?.signal;
-	// Abort check should happen *before* calling this function, but double check
-	if (signal?.aborted) {
-		console.log("Gemini conversion aborted before starting.");
-		return;
-	}
-	if (!signal) {
-		console.error("!!! AbortController signal missing in convertChineseLyricsViaGemini !!!");
-		// Cannot proceed without a signal
-		errorMessage.value = "Internal error: Missing control signal for conversion.";
-		isLoadingConversion.value = false;
-		return;
-	}
+	if (signal?.aborted) { console.log("Gemini conversion aborted before starting."); return; }
+	if (!signal) { console.error("!!! AbortController signal missing in convertChineseLyricsViaGemini !!!"); errorMessage.value = "Internal error: Missing control signal for conversion."; isLoadingConversion.value = false; return; }
 
-	// This function assumes it's needed, so set loading states
-	isLoadingConversion.value = true; // This might already be true
-	errorMessage.value = ''; // Clear previous errors (like local conversion failure)
-	conversionProgress.value = '(Starting cloud conversion...)';
-
-	// Reset processedLyrics to ensure we're adding fresh data from Gemini
+	isLoadingConversion.value = true; errorMessage.value = ''; conversionProgress.value = '(Starting cloud conversion...)';
 	processedLyrics.value = { isChinese: true, lines: [] };
-	let totalLinesProcessed = 0;
-	const linesArray = plainLyrics.split('\n');
-	const totalInputLines = linesArray.length;
-	const numChunks = Math.ceil(totalInputLines / API_INPUT_CHUNK_SIZE);
-	let overallError = null;
+	let totalLinesProcessed = 0; const linesArray = plainLyrics.split('\n'); const totalInputLines = linesArray.length; const numChunks = Math.ceil(totalInputLines / API_INPUT_CHUNK_SIZE); let overallError = null;
 
 	try {
 		for (let chunkIndex = 0; chunkIndex < numChunks; chunkIndex++) {
-			if (overallError || signal.aborted) break; // Stop if error or aborted
-
-			const startIndex = chunkIndex * API_INPUT_CHUNK_SIZE;
-			const endIndex = startIndex + API_INPUT_CHUNK_SIZE;
-			const currentChunkLines = linesArray.slice(startIndex, endIndex);
-			const chunkText = currentChunkLines.join('\n');
-
-			// Skip API call for chunks that are entirely empty lines or whitespace
+			if (overallError || signal.aborted) break;
+			const startIndex = chunkIndex * API_INPUT_CHUNK_SIZE; const endIndex = startIndex + API_INPUT_CHUNK_SIZE; const currentChunkLines = linesArray.slice(startIndex, endIndex); const chunkText = currentChunkLines.join('\n');
 			if (!chunkText.trim()) {
 				if (currentChunkLines.every(l => l.trim() === '')) {
-					// Generate empty line objects locally for skipped empty chunks
 					const emptyLineObjects = currentChunkLines.map(() => ({ items: [], singerTag: null, originalText: "" }));
-					if (processedLyrics.value?.lines) {
-						processedLyrics.value.lines = processedLyrics.value.lines.concat(emptyLineObjects);
-						totalLinesProcessed += emptyLineObjects.length;
-						// Update progress even for empty lines chunk
-						conversionProgress.value = `(Cloud chunk ${chunkIndex + 1}/${numChunks}, Line ${totalLinesProcessed}/${totalInputLines}...)`;
-						await nextTick();
-					}
-				}
-				continue; // Move to next chunk
+					if (processedLyrics.value?.lines) { processedLyrics.value.lines = processedLyrics.value.lines.concat(emptyLineObjects); totalLinesProcessed += emptyLineObjects.length; conversionProgress.value = `(Cloud chunk ${chunkIndex + 1}/${numChunks}, Line ${totalLinesProcessed}/${totalInputLines}...)`; await nextTick(); }
+				} continue;
 			}
+			conversionProgress.value = `(Cloud chunk ${chunkIndex + 1}/${numChunks}, Line ${totalLinesProcessed}/${totalInputLines}...)`; await nextTick();
 
-			// Update progress before starting the async chunk processing
-			conversionProgress.value = `(Cloud chunk ${chunkIndex + 1}/${numChunks}, Line ${totalLinesProcessed}/${totalInputLines}...)`;
-			await nextTick();
-
-
-			// Process chunk using streaming API
 			await new Promise((resolve, reject) => {
 				const handleNewLines = (newLines) => {
-					if (signal.aborted) return; // Don't process if aborted
-
+					if (signal.aborted) return;
 					if (processedLyrics.value?.lines) {
-						processedLyrics.value.lines = processedLyrics.value.lines.concat(newLines);
-						totalLinesProcessed += newLines.length;
-						// Update progress immediately as lines are received
-						conversionProgress.value = `(Cloud chunk ${chunkIndex + 1}/${numChunks}, Line ${totalLinesProcessed}/${totalInputLines}...)`;
-						nextTick(); // Schedule UI update
-					} else {
-						console.error("processedLyrics state is invalid when receiving lines from Gemini.");
-						// Attempt recovery - this shouldn't happen if initialized correctly
-						processedLyrics.value = { isChinese: true, lines: newLines };
-						totalLinesProcessed = newLines.length;
-						overallError = new Error("Internal state error during conversion.");
-						reject(overallError); // Reject to stop further processing
-					}
+						processedLyrics.value.lines = processedLyrics.value.lines.concat(newLines); totalLinesProcessed += newLines.length;
+						conversionProgress.value = `(Cloud chunk ${chunkIndex + 1}/${numChunks}, Line ${totalLinesProcessed}/${totalInputLines}...)`; nextTick();
+					} else { console.error("processedLyrics state invalid."); overallError = new Error("Internal state error during conversion."); reject(overallError); }
 				};
-
 				const handleStreamError = (error) => {
 					if (error.name !== 'AbortError') {
-						console.error(`Error during Gemini conversion (Chunk ${chunkIndex + 1}):`, error);
-						// Display more specific Gemini errors if available
-						errorMessage.value = `Gemini error: ${error.message}. Partial results may be shown.`;
-						overallError = error; // Store the first non-abort error
-						conversionProgress.value = `(Error in Cloud Chunk ${chunkIndex + 1})`;
-						reject(error); // Reject the promise on stream error
-					} else {
-						console.log(`Gemini Chunk ${chunkIndex + 1} aborted.`);
-						overallError = error; // Store abort error to stop loop
-						// Don't reject on abort, let the outer loop handle it
-						resolve(); // Resolve normally on abort to allow cleanup
-					}
+						console.error(`Error during Gemini conversion (Chunk ${chunkIndex + 1}):`, error); errorMessage.value = `Gemini error: ${error.message}. Partial results may be shown.`; overallError = error; conversionProgress.value = `(Error in Cloud Chunk ${chunkIndex + 1})`; reject(error);
+					} else { console.log(`Gemini Chunk ${chunkIndex + 1} aborted.`); overallError = error; resolve(); }
 				};
-
-				const handleStreamComplete = () => {
-					resolve(); // Resolve the promise for this chunk when streaming finishes (or aborted from within)
-				};
-
-				// Call the streaming function for the chunk
-				streamProcessLyricsChunk(
-					chunkText,
-					geminiApiKey.value,
-					GEMINI_LYRICS_SCHEMA,
-					signal, // Pass the signal from the caller
-					handleNewLines,
-					handleStreamError,
-					handleStreamComplete
-				); // No need to catch here, handled by Promise reject/resolve
-			}); // End of Promise for chunk processing
-
-		} // End for loop (chunks)
-
+				const handleStreamComplete = () => { resolve(); };
+				streamProcessLyricsChunk(chunkText, geminiApiKey.value, GEMINI_LYRICS_SCHEMA, signal, handleNewLines, handleStreamError, handleStreamComplete);
+			});
+		}
 	} catch (error) {
-		// Catch errors bubbled up from the Promise rejections (stream errors)
-		if (error.name !== 'AbortError') { // AbortError is handled gracefully
-			console.error('!!! Overall error during Gemini chunked conversion execution flow !!!:', error);
-			if (!errorMessage.value) { // Don't overwrite specific chunk error message
-				errorMessage.value = `An unexpected error occurred during cloud conversion: ${error.message}`;
-			}
-			overallError = error;
-		} else {
-			// This case should not be reached if aborts resolve the promise
-			console.log("Overall Gemini conversion process aborted (caught in outer block).");
-			overallError = error;
-		}
+		if (error.name !== 'AbortError') {
+			console.error('!!! Overall error during Gemini chunked conversion !!!:', error); if (!errorMessage.value) errorMessage.value = `Unexpected error during cloud conversion: ${error.message}`; overallError = error;
+		} else { console.log("Overall Gemini conversion aborted."); overallError = error; }
 	} finally {
-		// NOTE: AbortController clearing is handled by the *caller* (selectSong/refreshLyrics)
-		isLoadingConversion.value = false; // Ensure loading state is cleared
-
-		// Update final progress message based on outcome
-		if (overallError && overallError.name === 'AbortError') {
-			conversionProgress.value = '(Cloud conversion Cancelled)';
-		} else if (overallError) {
-			conversionProgress.value = `(Cloud conversion finished with error)`;
-		} else if (signal.aborted) { // Check signal again in case abort happened after last chunk
-			conversionProgress.value = '(Cloud conversion Cancelled)';
-		}
-		else {
-			conversionProgress.value = `(Cloud conversion Complete - ${totalLinesProcessed} lines processed)`;
-		}
-
-		// Fade out progress message after a delay, unless it's an error/cancel message and an error is shown
-		setTimeout(() => {
-			const isErrorOrCancel = overallError || signal.aborted || conversionProgress.value?.includes('Cancelled') || conversionProgress.value?.includes('error');
-			// Keep progress message if it indicates an error/cancellation AND an error message is displayed
-			if (!isErrorOrCancel || !errorMessage.value) {
-				conversionProgress.value = '';
-			}
-		}, 5000);
-
-		// Fallback if Gemini failed badly and produced no lines, and wasn't aborted
+		isLoadingConversion.value = false;
+		if (overallError?.name === 'AbortError' || signal.aborted) conversionProgress.value = '(Cloud conversion Cancelled)';
+		else if (overallError) conversionProgress.value = `(Cloud conversion finished with error)`;
+		else conversionProgress.value = `(Cloud conversion Complete - ${totalLinesProcessed} lines processed)`;
+		setTimeout(() => { const isErrorOrCancel = overallError || signal.aborted || conversionProgress.value?.includes('Cancelled') || conversionProgress.value?.includes('error'); if (!isErrorOrCancel || !errorMessage.value) conversionProgress.value = ''; }, 5000);
 		if (overallError && overallError.name !== 'AbortError' && (!processedLyrics.value || !processedLyrics.value.lines || processedLyrics.value.lines.length === 0)) {
-			console.warn("Gemini conversion failed, falling back to plain text display.");
-			errorMessage.value = `Cloud conversion failed. Displaying raw lyrics. Error: ${overallError.message}`;
-			processedLyrics.value = {
-				isChinese: false, // Treat as plain text now
-				lines: plainLyrics.split('\n').map(line => ({ items: [], singerTag: null, originalText: line }))
-			};
-		} else if (!overallError && !signal.aborted && totalLinesProcessed < totalInputLines) {
-			// Check for potential truncation (less critical than error)
-			// More refined check: compare processed lines with *non-empty* input lines
+			console.warn("Gemini conversion failed, falling back to plain text display."); errorMessage.value = `Cloud conversion failed. Displaying raw lyrics. Error: ${overallError.message}`;
+			processedLyrics.value = { isChinese: false, lines: plainLyrics.split('\n').map(line => ({ items: [], singerTag: null, originalText: line })) };
+		} else if (!overallError && !signal.aborted) {
 			const nonEmptyInputLines = linesArray.filter(line => line.trim() !== '').length;
-			if (totalLinesProcessed < nonEmptyInputLines) {
-				console.warn(`Potential Issue: Gemini processed lines (${totalLinesProcessed}) less than non-empty input lines (${nonEmptyInputLines}).`);
-			} else if (totalLinesProcessed < totalInputLines) {
-				// console.log(`Processed lines (${totalLinesProcessed}) less than total input lines (${totalInputLines}), likely due to empty trailing lines.`);
-			}
+			if (totalLinesProcessed < nonEmptyInputLines) console.warn(`Potential Issue: Gemini processed lines (${totalLinesProcessed}) less than non-empty input lines (${nonEmptyInputLines}).`);
 		}
 	}
 }
 
-
-// --- Event Handlers ---
+// --- Event Handlers & Routing ---
 async function handleSearch() {
 	const currentQuery = searchQuery.value.trim();
 	if (!currentQuery) return;
 
-	abortCurrentOperation('New search started'); // Abort any ongoing operations
-	errorMessage.value = ''; // Clear general error
-	noResultsFoundMessage.value = ''; // Clear no results message
-	searchResults.value = [];
+	abortCurrentOperation('New search started');
+	errorMessage.value = '';
+	noResultsFoundMessage.value = '';
+	searchResults.value = []; // Clear previous results for new search
 	selectedSong.value = null;
 	processedLyrics.value = null;
-	originalSearchQuery.value = ''; // Reset guess info
-	guessedSearchQuery.value = '';  // Reset guess info
+	originalSearchQuery.value = '';
+	guessedSearchQuery.value = '';
 
-	// Create a single controller for the entire search operation (guess + lrclib)
 	const controller = new AbortController();
 	currentAbortController.value = controller;
 	const signal = controller.signal;
@@ -1170,90 +878,74 @@ async function handleSearch() {
 	let queryForLRCLib = currentQuery;
 
 	try {
-		// 1. Check if query contains Chinese characters
+		isLoadingGuess.value = true; // Assume guess might happen initially
+		await nextTick(); // Allow UI update
+
 		if (CHINESE_REGEX.test(currentQuery)) {
+			isLoadingGuess.value = false; // No guessing for Chinese input
 			console.log("Query contains Chinese characters. Converting to Traditional for search.");
 			try {
-				await initializeOpenCC('cn2t'); // Ensure CN->T converter is ready
-				if (openccS2TConverter) {
-					queryForLRCLib = await openccS2TConverter(currentQuery);
-					console.log("Converted query to Traditional:", queryForLRCLib);
-				} else {
-					console.warn("CN->T converter not available. Searching with original Chinese query.");
-					// errorMessage.value set by initializer if failed
-					queryForLRCLib = currentQuery; // Use original query as fallback
-				}
-			} catch (err) {
-				console.error("Error during Chinese query conversion:", err);
-				// Keep original query, error message might be set already
-				queryForLRCLib = currentQuery;
-			}
-		}
-		// 2. If NO Chinese characters, try guessing with Gemini (if API key exists)
-		else if (geminiApiKey.value) {
-			isLoadingGuess.value = true;
-			await nextTick(); // Allow UI update for guess loading
-
+				await initializeOpenCC('cn2t');
+				if (openccS2TConverter) { queryForLRCLib = await openccS2TConverter(currentQuery); }
+				else { queryForLRCLib = currentQuery; }
+			} catch (err) { queryForLRCLib = currentQuery; }
+		} else if (geminiApiKey.value) {
+			// Guess happens here
 			const guessResult = await getChineseTitleGuess(currentQuery, geminiApiKey.value, signal);
+			isLoadingGuess.value = false; // Guess finished or aborted
 
-			isLoadingGuess.value = false; // Guess finished
-
-			if (signal.aborted || guessResult.aborted) {
-				console.log("Search aborted during or after query guessing.");
-				throw new DOMException('Search aborted during query guess', 'AbortError');
-			}
+			if (signal.aborted || guessResult.aborted) throw new DOMException('Search aborted during query guess', 'AbortError');
 
 			if (guessResult.guessedTitle) {
-				// Ensure the guessed title is also converted to Traditional (Gemini prompt requests it, but double check)
 				try {
-					await initializeOpenCC('cn2t'); // Ensure CN->T converter is ready
-					if (openccS2TConverter) {
-						queryForLRCLib = await openccS2TConverter(guessResult.guessedTitle); // Convert guess just in case
-					} else {
-						queryForLRCLib = guessResult.guessedTitle; // Use guess directly if converter failed
-					}
-				} catch (err) {
-					console.error("Error converting guessed title to Traditional:", err);
-					queryForLRCLib = guessResult.guessedTitle; // Use guess as fallback
-				}
-
+					await initializeOpenCC('cn2t');
+					queryForLRCLib = openccS2TConverter ? await openccS2TConverter(guessResult.guessedTitle) : guessResult.guessedTitle;
+				} catch (err) { queryForLRCLib = guessResult.guessedTitle; }
 				originalSearchQuery.value = guessResult.originalQuery;
-				guessedSearchQuery.value = queryForLRCLib; // Store the potentially re-converted guess
-
+				guessedSearchQuery.value = queryForLRCLib;
 				console.log(`Using guessed query for search: "${queryForLRCLib}" (Original: "${originalSearchQuery.value}")`);
 			} else {
-				console.log("No guess made or guess failed. Searching with original non-Chinese query.");
-				queryForLRCLib = currentQuery; // Use original query
+				console.log("No guess made. Searching with original non-Chinese query.");
+				queryForLRCLib = currentQuery;
 			}
 		} else {
-			// No Chinese chars, no API key -> Search directly
-			console.log("No Chinese characters in query and no API key. Searching directly.");
+			isLoadingGuess.value = false; // No guessing without API key
+			console.log("No Chinese characters, no API key. Searching directly.");
 			queryForLRCLib = currentQuery;
 		}
 
-		// 3. Perform LRCLib search with the determined query
+		// Store the query that will actually be used for the search and URL
+		lastSearchedQuery.value = queryForLRCLib;
+
+		// Update URL *before* async search starts
+		const url = new URL(window.location);
+		url.searchParams.delete('song');
+		url.searchParams.set('q', queryForLRCLib);
+		history.pushState({ query: queryForLRCLib }, '', url);
+
 		if (!signal.aborted) {
-			await searchSongs(queryForLRCLib);
+			await searchSongs(queryForLRCLib); // This will set isLoadingSearch
 		} else {
-			console.log("Search aborted before calling searchSongs.");
 			throw new DOMException('Search aborted before LRCLib call', 'AbortError');
 		}
 
 	} catch (error) {
 		if (error.name === 'AbortError') {
 			console.log("HandleSearch caught abort signal.");
-			// Error message cleared or handled by abortCurrentOperation
 		} else {
 			console.error("Error during handleSearch logic:", error);
 			errorMessage.value = `Search preparation error: ${error.message}`;
 		}
-		// Ensure loading states are reset on error exit
 		isLoadingGuess.value = false;
-		isLoadingSearch.value = false;
+		isLoadingSearch.value = false; // Ensure search loading is off on error exit
 	} finally {
-		// Clean up the controller if it hasn't been replaced by a newer operation
+		// Controller cleanup handled by abortCurrentOperation or if it completes normally
+		// and belongs to this specific operation instance.
 		if (currentAbortController.value && currentAbortController.value.signal === signal) {
 			currentAbortController.value = null;
+			// Ensure loading states are false if this controller finished normally
+			isLoadingGuess.value = false;
+			// isLoadingSearch is handled within searchSongs' finally block
 		}
 	}
 }
@@ -1261,372 +953,420 @@ async function handleSearch() {
 function searchOriginalQuery() {
 	if (originalSearchQuery.value) {
 		console.log("Searching for original query:", originalSearchQuery.value);
-		searchQuery.value = originalSearchQuery.value; // Set input field
-		// Clear guess feedback immediately
-		const originalQuery = originalSearchQuery.value; // Store before reset
+		searchQuery.value = originalSearchQuery.value;
+		const originalQueryVal = originalSearchQuery.value; // Store before reset
 		originalSearchQuery.value = '';
 		guessedSearchQuery.value = '';
-		noResultsFoundMessage.value = ''; // Clear message if searching original
-		// Trigger a new search, which will handle aborting previous, etc.
-		handleSearch();
+		noResultsFoundMessage.value = '';
+		// Update lastSearchedQuery immediately before triggering search
+		// lastSearchedQuery.value = originalQueryVal; // Let handleSearch set it
+		handleSearch(); // Trigger new search
 	}
 }
 
-
-async function selectSong(songResult) {
-	// --- FIX 1: Add debug log ---
+async function selectSong(songResult, isInitialLoad = false) {
 	console.log('selectSong called for:', songResult.trackName);
-	console.log('Loading states:', {
-		isLoadingSearch: isLoadingSearch.value,
-		isLoadingLyrics: isLoadingLyrics.value,
-		isLoadingConversion: isLoadingConversion.value,
-		isLoadingGuess: isLoadingGuess.value,
-		selectedId: selectedSong.value?.id,
-		clickedId: songResult.id
-	});
 
-	if (isLoadingLyrics.value || isLoadingConversion.value || isLoadingSearch.value || isLoadingGuess.value || selectedSong.value?.id === songResult.id) {
-		console.warn('selectSong blocked by loading state or duplicate click.');
-		if (selectedSong.value?.id === songResult.id) searchResults.value = []; // Hide results if re-selecting current
+	if (isLoadingLyrics.value || isLoadingConversion.value || isLoadingSearch.value || isLoadingGuess.value) {
+		console.warn('selectSong blocked by loading state.');
+		return;
+	}
+	// Prevent re-selecting the *exact same* song if already selected (unless forced by initial load)
+	if (!isInitialLoad && selectedSong.value?.id === songResult.id) {
+		console.warn('Duplicate song selection blocked.');
+		searchResults.value = []; // Hide results list if re-clicking current song
 		return;
 	}
 
-	abortCurrentOperation('New song selected'); // Abort previous actions
+	abortCurrentOperation('New song selected');
 
-	// Clear search guess feedback when selecting a song
 	originalSearchQuery.value = '';
 	guessedSearchQuery.value = '';
-	noResultsFoundMessage.value = ''; // Clear no results message
+	noResultsFoundMessage.value = '';
+	searchResults.value = []; // Clear results list when selecting a song
 
+	// Set selected song immediately for UI responsiveness
 	selectedSong.value = { ...songResult, instrumental: false }; // Assume not instrumental initially
-	searchResults.value = []; // Clear search results when a song is selected
+	const songId = selectedSong.value.id;
+
+	// Update URL only if not initial load (loadSongFromUrl handles initial state)
+	if (!isInitialLoad) {
+		const url = new URL(window.location);
+		url.searchParams.set('song', String(songId));
+		url.searchParams.delete('q');
+		history.pushState({ song: songId }, '', url); // Update browser history
+	}
+
+	// Reset lyrics and errors
 	processedLyrics.value = null;
 	errorMessage.value = '';
-	isLoadingLyrics.value = true; // Start lyric fetching indicator
+	isLoadingLyrics.value = true;
 	isLoadingConversion.value = false;
 	conversionProgress.value = '';
 
-	// Create a single AbortController for the entire process (fetch + convert)
 	const controller = new AbortController();
 	currentAbortController.value = controller;
 	const signal = controller.signal;
 
 	try {
-		const lyricsData = await getLyrics(songResult.id, signal);
+		const lyricsData = await getLyrics(songId, signal);
 
 		if (signal.aborted || lyricsData?.aborted) {
-			console.log("Song selection aborted during lyrics fetch.");
-			selectedSong.value = null; // Revert selection on abort
-			isLoadingLyrics.value = false;
-			// Controller cleaned up in finally block
-			return; // Stop processing
+			throw new DOMException('Aborted', 'AbortError');
 		}
 
-		isLoadingLyrics.value = false; // Lyrics fetch complete
+		isLoadingLyrics.value = false;
 
-		if (lyricsData === null) { // General fetch error
+		if (lyricsData === null) {
 			throw new Error(errorMessage.value || "Failed to retrieve lyrics data.");
 		}
 
-		// Update selected song's instrumental status from fetched data
-		selectedSong.value.instrumental = lyricsData.instrumental || false;
+		// Update selected song details ONLY IF the currently selected song matches the fetched ID
+		// This prevents race conditions if the user clicks another song quickly
+		if (selectedSong.value && selectedSong.value.id === songId) {
+			selectedSong.value = {
+				...selectedSong.value, // Keep the initially set data
+				// Update with fetched details (could be slightly different if history was stale)
+				trackName: lyricsData.trackName || selectedSong.value.trackName,
+				artistName: lyricsData.artistName || selectedSong.value.artistName,
+				albumName: lyricsData.albumName || selectedSong.value.albumName,
+				duration: lyricsData.duration || selectedSong.value.duration,
+				instrumental: lyricsData.instrumental || false
+			};
+		} else {
+			console.warn("Fetched lyrics data for a song that is no longer selected. Discarding.");
+			return; // Exit if selection changed
+		}
 
-		// Decide how to proceed based on lyrics content
-		if (selectedSong.value.instrumental) {
+
+		// --- Process Lyrics ---
+		const currentSongIsInstrumental = selectedSong.value.instrumental;
+
+		if (currentSongIsInstrumental) {
 			console.log("Track is instrumental:", selectedSong.value.trackName);
-			processedLyrics.value = null; // No lyrics to process
-			addToHistory(selectedSong.value, true); // Add to history as instrumental
+			processedLyrics.value = null;
+			addToHistory(selectedSong.value, true);
 
 		} else if (lyricsData.plainLyrics) {
 			const plainLyrics = lyricsData.plainLyrics;
 			const isChinese = CHINESE_REGEX.test(plainLyrics);
 
 			if (isChinese) {
-				// --- Try Local Conversion First ---
 				isLoadingConversion.value = true;
 				conversionProgress.value = '(Attempting local conversion...)';
-				errorMessage.value = ''; // Clear previous errors
-				await nextTick();
-
+				errorMessage.value = ''; await nextTick();
 				let localResult = null;
-				try {
-					localResult = await tryLocalConversion(plainLyrics);
-				} catch (localErr) {
-					// Error handled within tryLocalConversion (sets errorMessage)
-					// Need to check if it was an abort error specifically
-					if (localErr.name === 'AbortError') {
-						console.log("Local conversion aborted during execution.");
-						// Set signal.aborted = true essentially
-						// Let the standard abort check handle it
-					} else {
-						console.error("Unexpected error during local conversion attempt:", localErr);
-						localResult = null; // Treat as failure
-					}
+				try { localResult = await tryLocalConversion(plainLyrics); }
+				catch (localErr) { if (localErr.name === 'AbortError') throw localErr; else localResult = null; }
+
+				if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+
+				if (selectedSong.value?.id !== songId) { // Re-check selection
+					console.warn("Selection changed during local conversion. Aborting.");
+					return;
 				}
 
-				if (signal.aborted) { // Check abort *after* local attempt
-					console.log("Song selection aborted during/after local conversion.");
-					// Let finally block handle cleanup
-				} else if (localResult) {
-					// --- Local Conversion Succeeded ---
+				if (localResult) {
 					console.log("Using successfully processed local lyrics.");
 					processedLyrics.value = localResult;
 					isLoadingConversion.value = false;
 					conversionProgress.value = '(Local processing complete)';
-					addToHistory(selectedSong.value, false, processedLyrics.value); // Add with local lyrics
+					addToHistory(selectedSong.value, false, processedLyrics.value);
 
 				} else {
-					// --- Local Conversion Failed: Fallback to Gemini ---
-					console.log("Local conversion failed or not possible, falling back to Gemini API.");
-					conversionProgress.value = '(Using cloud conversion...)';
-					await nextTick();
-					// convertChineseLyricsViaGemini uses the *same* signal and handles its own states
-					await convertChineseLyricsViaGemini(plainLyrics);
-					// History will be updated by the watcher after Gemini finishes (or fails)
-					// BUT add basic history entry now in case Gemini fails/aborts early
-					if (!searchHistory.value.some(item => item.id === selectedSong.value.id)) {
-						addToHistory(selectedSong.value, false, null); // Add without lyrics initially
+					console.log("Local conversion failed or N/A, falling back to Gemini API.");
+					conversionProgress.value = '(Using cloud conversion...)'; await nextTick();
+					if (!searchHistory.value.some(item => item.id === songId)) {
+						addToHistory(selectedSong.value, false, null); // Add basic history entry now
 					}
+					await convertChineseLyricsViaGemini(plainLyrics); // Uses same signal
+					// History updated by watcher
 				}
 
 			} else {
-				// --- Not Chinese Lyrics ---
+				if (selectedSong.value?.id !== songId) { // Re-check selection
+					console.warn("Selection changed before processing non-Chinese lyrics. Aborting.");
+					return;
+				}
 				console.log("Lyrics detected as non-Chinese.");
-				processedLyrics.value = {
-					isChinese: false,
-					lines: plainLyrics.split('\n').map(line => ({ items: [], singerTag: null, originalText: line }))
-				};
-				addToHistory(selectedSong.value, false, processedLyrics.value); // Add with plain lyrics
+				processedLyrics.value = { isChinese: false, lines: plainLyrics.split('\n').map(line => ({ items: [], singerTag: null, originalText: line })) };
+				addToHistory(selectedSong.value, false, processedLyrics.value);
 			}
 
 		} else {
-			// --- No Plain Lyrics Found ---
+			if (selectedSong.value?.id !== songId) { // Re-check selection
+				console.warn("Selection changed before handling 'no lyrics found'. Aborting.");
+				return;
+			}
 			console.log("No plain lyrics text found for:", selectedSong.value.trackName);
 			processedLyrics.value = null;
 			errorMessage.value = 'Lyrics text not found for this song.';
-			addToHistory(selectedSong.value, false); // Add to history, indicating no lyrics found
+			addToHistory(selectedSong.value, false);
 		}
 
 	} catch (error) {
-		// Catch errors from getLyrics or logic errors within this function
 		if (error.name !== 'AbortError') {
 			console.error("Error during song selection processing:", error);
-			errorMessage.value = `Error selecting song: ${error.message}`;
-			// Add to history even on error, but without lyrics
-			if (selectedSong.value && !searchHistory.value.some(item => item.id === selectedSong.value.id)) {
-				addToHistory(selectedSong.value, selectedSong.value?.instrumental ?? false);
+			// Only show error if the failed song is still the selected one
+			if (selectedSong.value?.id === songId) {
+				errorMessage.value = `Error selecting song: ${error.message}`;
+				// Add to history even on error, but without lyrics
+				if (!searchHistory.value.some(item => item.id === songId)) {
+					addToHistory(selectedSong.value, selectedSong.value?.instrumental ?? false);
+				}
+				selectedSong.value = null; // Clear selection on error
+				// Clear URL state on error
+				const url = new URL(window.location);
+				url.searchParams.delete('song');
+				history.replaceState(null, '', url); // Use replaceState to avoid polluting history
 			}
-			selectedSong.value = null; // Clear selection on error
 		} else {
 			console.log("Song selection process aborted.");
-			// If aborted, we might still have a selected song partially processed.
-			// Clear lyrics and loading states, keep song selected unless fetch failed early?
-			selectedSong.value = null; // Let's clear selection on abort too for simplicity
+			// Clear selection if aborted only if it matches the aborted song ID
+			if (selectedSong.value?.id === songId) {
+				selectedSong.value = null;
+			}
 		}
-		// Ensure loading states are reset on any error/abort exit path not handled above
-		isLoadingLyrics.value = false;
-		isLoadingConversion.value = false; // Should be handled by conversion functions
-		conversionProgress.value = '';
-		processedLyrics.value = null; // Clear lyrics on error/abort
-
+		// Reset loading states only if the error/abort corresponds to the current selected song context
+		if (selectedSong.value?.id === songId || !selectedSong.value) {
+			isLoadingLyrics.value = false;
+			isLoadingConversion.value = false;
+			conversionProgress.value = '';
+			if (error.name === 'AbortError') processedLyrics.value = null;
+		}
 	} finally {
-		// Ensure the controller is always cleaned up if it belongs to this operation
+		// Clean up controller if it belongs to this operation
 		if (currentAbortController.value && currentAbortController.value.signal === signal) {
 			currentAbortController.value = null;
+			// Ensure loading states are clear if this op finished normally for the song
+			if (selectedSong.value?.id === songId) {
+				isLoadingLyrics.value = false;
+				// Conversion loading is managed by its own process
+			}
 		}
-		// Final check on loading states just in case
-		isLoadingLyrics.value = false;
-		// Conversion loading state managed by its functions
 	}
 }
 
-
 async function refreshLyrics() {
-	if (!selectedSong.value || isLoadingLyrics.value || isLoadingConversion.value || isLoadingGuess.value) {
+	// Same implementation as before, adapted slightly for state checks
+	if (!selectedSong.value || isLoadingLyrics.value || isLoadingConversion.value || isLoadingGuess.value || isLoadingSearch.value) {
 		return;
 	}
 
-	abortCurrentOperation('Refreshing lyrics'); // Abort any previous action
+	const songToRefresh = { ...selectedSong.value }; // Copy current song data
+	const songId = songToRefresh.id;
 
-	console.log("Refreshing lyrics for:", selectedSong.value.trackName);
-	const songToRefresh = { ...selectedSong.value }; // Copy data before async ops
+	abortCurrentOperation('Refreshing lyrics');
 
-	// Clear search guess feedback on refresh
+	console.log("Refreshing lyrics for:", songToRefresh.trackName);
+
 	originalSearchQuery.value = '';
 	guessedSearchQuery.value = '';
-	noResultsFoundMessage.value = ''; // Clear no results message
+	noResultsFoundMessage.value = '';
 
-	// Reset display state for refresh
 	processedLyrics.value = null;
 	errorMessage.value = '';
-	isLoadingLyrics.value = true; // Start loading lyrics
+	isLoadingLyrics.value = true;
 	isLoadingConversion.value = false;
 	conversionProgress.value = '';
 
-	// Create AbortController for this refresh operation
 	const controller = new AbortController();
 	currentAbortController.value = controller;
 	const signal = controller.signal;
 
 	try {
-		const lyricsData = await getLyrics(songToRefresh.id, signal);
+		const lyricsData = await getLyrics(songId, signal);
 
-		if (signal.aborted || lyricsData?.aborted) {
-			console.log("Refresh aborted during lyrics fetch.");
-			isLoadingLyrics.value = false; // Stop loading
-			// Don't revert selected song, just stop processing
-			// Controller cleaned in finally
-			return;
+		if (signal.aborted || lyricsData?.aborted) throw new DOMException('Aborted', 'AbortError');
+
+		isLoadingLyrics.value = false;
+
+		if (lyricsData === null) throw new Error(errorMessage.value || "Failed to retrieve refreshed lyrics data.");
+
+		// Check if the song being refreshed is STILL the selected one
+		if (selectedSong.value?.id !== songId) {
+			console.warn("Selection changed during refresh. Discarding refreshed data.");
+			return; // Don't proceed if selection changed
 		}
 
-		isLoadingLyrics.value = false; // Lyrics fetch done
+		// Update selected song's instrumental status
+		selectedSong.value.instrumental = lyricsData.instrumental || false;
+		const refreshedIsInstrumental = selectedSong.value.instrumental;
 
-		if (lyricsData === null) {
-			throw new Error(errorMessage.value || "Failed to retrieve refreshed lyrics data.");
-		}
+		// Remove old history entry before adding updated one
+		const oldHistoryIndex = searchHistory.value.findIndex(item => item.id === songId);
+		if (oldHistoryIndex > -1) searchHistory.value.splice(oldHistoryIndex, 1);
 
 		// --- Process Refreshed Lyrics ---
-		// Update instrumental status ONLY if the song currently selected is the one we refreshed
-		let refreshedIsInstrumental = lyricsData.instrumental || false;
-		if (selectedSong.value && selectedSong.value.id === songToRefresh.id) {
-			selectedSong.value.instrumental = refreshedIsInstrumental;
-		}
-
-		// Remove old history entry before potentially adding updated one
-		const oldHistoryIndex = searchHistory.value.findIndex(item => item.id === songToRefresh.id);
-		if (oldHistoryIndex > -1) {
-			searchHistory.value.splice(oldHistoryIndex, 1);
-		}
-
 		if (refreshedIsInstrumental) {
 			console.log("Track is now instrumental after refresh:", songToRefresh.trackName);
 			processedLyrics.value = null;
-			addToHistory(songToRefresh, true); // Add updated instrumental status to history
+			addToHistory(selectedSong.value, true);
 
 		} else if (lyricsData.plainLyrics) {
 			const plainLyrics = lyricsData.plainLyrics;
 			const isChinese = CHINESE_REGEX.test(plainLyrics);
 
 			if (isChinese) {
-				// --- Try Local Conversion First ---
 				isLoadingConversion.value = true;
 				conversionProgress.value = '(Attempting local conversion...)';
-				errorMessage.value = '';
-				await nextTick();
-
+				errorMessage.value = ''; await nextTick();
 				let localResult = null;
-				try {
-					localResult = await tryLocalConversion(plainLyrics);
-				} catch (localErr) {
-					if (localErr.name === 'AbortError') {
-						console.log("Local conversion aborted during refresh execution.");
-					} else {
-						console.error("Unexpected error during local conversion on refresh:", localErr);
-						localResult = null;
-					}
+				try { localResult = await tryLocalConversion(plainLyrics); }
+				catch (localErr) { if (localErr.name === 'AbortError') throw localErr; else localResult = null; }
+
+				if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+
+				if (selectedSong.value?.id !== songId) { // Re-check selection
+					console.warn("Selection changed during refresh local conversion. Aborting.");
+					return;
 				}
 
-				if (signal.aborted) {
-					console.log("Refresh aborted during/after local conversion.");
-					// Cleanup in finally
-				} else if (localResult) {
-					// --- Local Conversion Succeeded ---
+				if (localResult) {
 					console.log("Using successfully processed local lyrics after refresh.");
 					processedLyrics.value = localResult;
 					isLoadingConversion.value = false;
 					conversionProgress.value = '(Local processing complete)';
-					addToHistory(songToRefresh, false, processedLyrics.value); // Add updated lyrics
+					addToHistory(selectedSong.value, false, processedLyrics.value);
 
 				} else {
-					// --- Local Failed: Fallback to Gemini ---
 					console.log("Local conversion failed on refresh, falling back to Gemini API.");
-					conversionProgress.value = '(Using cloud conversion...)';
-					await nextTick();
-					// Add basic history entry now
-					if (!searchHistory.value.some(item => item.id === songToRefresh.id)) {
-						addToHistory(songToRefresh, false, null);
+					conversionProgress.value = '(Using cloud conversion...)'; await nextTick();
+					if (!searchHistory.value.some(item => item.id === songId)) {
+						addToHistory(selectedSong.value, false, null); // Add basic entry
 					}
-					await convertChineseLyricsViaGemini(plainLyrics); // Uses same signal
-					// History updated by watcher after Gemini finishes
+					await convertChineseLyricsViaGemini(plainLyrics);
+					// History updated by watcher
 				}
-
 			} else {
-				// --- Not Chinese ---
+				if (selectedSong.value?.id !== songId) { // Re-check selection
+					console.warn("Selection changed during refresh non-Chinese processing. Aborting.");
+					return;
+				}
 				console.log("Refreshed lyrics detected as non-Chinese.");
-				processedLyrics.value = {
-					isChinese: false,
-					lines: plainLyrics.split('\n').map(line => ({ items: [], singerTag: null, originalText: line }))
-				};
-				addToHistory(songToRefresh, false, processedLyrics.value); // Add plain lyrics
+				processedLyrics.value = { isChinese: false, lines: plainLyrics.split('\n').map(line => ({ items: [], singerTag: null, originalText: line })) };
+				addToHistory(selectedSong.value, false, processedLyrics.value);
 			}
-
 		} else {
-			// --- No Plain Lyrics Found on Refresh ---
+			if (selectedSong.value?.id !== songId) { // Re-check selection
+				console.warn("Selection changed during refresh 'no lyrics found'. Aborting.");
+				return;
+			}
 			console.log("No plain lyrics text found on refresh for:", songToRefresh.trackName);
 			processedLyrics.value = null;
 			errorMessage.value = 'Lyrics text not found for this song (refresh).';
-			addToHistory(songToRefresh, false); // Add history entry indicating no lyrics
+			addToHistory(selectedSong.value, false);
 		}
 
 	} catch (error) {
 		if (error.name !== 'AbortError') {
 			console.error("Error during lyrics refresh process:", error);
-			errorMessage.value = `Error refreshing lyrics: ${error.message}`;
-			// Add to history as error state? Or rely on old entry? Let's add simple entry if missing.
-			if (!searchHistory.value.some(item => item.id === songToRefresh.id)) {
-				addToHistory(songToRefresh, songToRefresh.instrumental ?? false); // Add original instrumental status
+			// Only show error if the failed song is still the selected one
+			if (selectedSong.value?.id === songId) {
+				errorMessage.value = `Error refreshing lyrics: ${error.message}`;
+				// Add basic history entry if missing
+				if (!searchHistory.value.some(item => item.id === songId)) {
+					addToHistory(songToRefresh, songToRefresh.instrumental ?? false);
+				}
 			}
 		} else {
 			console.log("Lyrics refresh process aborted.");
-			// Clear potentially partially loaded lyrics
-			processedLyrics.value = null;
 		}
-		isLoadingLyrics.value = false;
-		isLoadingConversion.value = false; // Handled by conversion functions
-		conversionProgress.value = '';
-		if (error.name === 'AbortError') processedLyrics.value = null; // Clear on abort too
-
+		// Reset loading states only if the error/abort corresponds to the current selected song context
+		if (selectedSong.value?.id === songId) {
+			isLoadingLyrics.value = false;
+			isLoadingConversion.value = false;
+			conversionProgress.value = '';
+			if (error.name === 'AbortError') processedLyrics.value = null;
+		}
 	} finally {
-		// Ensure controller is cleaned up for refresh operation
 		if (currentAbortController.value && currentAbortController.value.signal === signal) {
 			currentAbortController.value = null;
+			// Ensure loading states are clear if this op finished normally for the song
+			if (selectedSong.value?.id === songId) {
+				isLoadingLyrics.value = false;
+			}
 		}
-		// Final check on loading states
-		isLoadingLyrics.value = false;
-		// Conversion loading state managed by its functions
 	}
 }
 
-
 function goBackToSearch() {
-	abortCurrentOperation('Navigating back to search');
+	console.log("goBackToSearch called. Last searched query:", lastSearchedQuery.value);
+	// 1. Abort any ongoing operations (like lyrics fetch/conversion if somehow still running)
+	abortCurrentOperation('Navigating back to search/history');
+
+	// 2. Reset view-specific state related to the selected song
 	selectedSong.value = null;
 	processedLyrics.value = null;
+
+	// 3. Clear status/error messages that are typically relevant to the song view
+	//    or operations initiated from it. Keep `noResultsFoundMessage` potentially
+	//    if we want to show it immediately upon returning to search with no results.
+	//    However, clearing it is safer to avoid showing stale messages.
 	errorMessage.value = '';
-	noResultsFoundMessage.value = ''; // Clear no results message too
-	// searchResults.value = []; // --- FIX 2: DO NOT CLEAR searchResults --- (Ensure this line is commented out or removed)
-	originalSearchQuery.value = ''; // Clear guess info
-	guessedSearchQuery.value = '';  // Clear guess info
-	// Ensure all loading states are reset
+	noResultsFoundMessage.value = ''; // Clear "no results" message from previous search
+	originalSearchQuery.value = ''; // Clear guess-related state
+	guessedSearchQuery.value = '';  // Clear guess-related state
+	conversionProgress.value = ''; // Clear any conversion progress text
+
+	// 4. Ensure all loading flags are definitely false (redundant if abort works, but safe)
 	isLoadingSearch.value = false;
 	isLoadingLyrics.value = false;
 	isLoadingConversion.value = false;
 	isLoadingGuess.value = false;
-	conversionProgress.value = '';
+
+	// 5. Update URL and search input based on the last search context
+	const url = new URL(window.location);
+	url.searchParams.delete('song'); // Always remove the song parameter
+
+	if (lastSearchedQuery.value) {
+		// If there was a previous search query stored...
+		searchQuery.value = lastSearchedQuery.value; // Restore the query into the input field
+		url.searchParams.set('q', lastSearchedQuery.value); // Set the 'q' parameter in the URL
+		// Update browser history to reflect the restored search state. Use pushState
+		// as this is a user-driven navigation back to a previous logical state.
+		history.pushState({ query: lastSearchedQuery.value }, '', url.toString());
+
+		// IMPORTANT: Do *not* clear searchResults.value here.
+		// The template's v-if="searchResults.length > 0 && !selectedSong"
+		// will automatically show the existing results associated with the last query
+		// now that selectedSong is null.
+		console.log(`Returned to search view. Restored query: "${lastSearchedQuery.value}". Existing results count: ${searchResults.value.length}`);
+	} else {
+		// If there was no last searched query (e.g., app started directly on a song via URL,
+		// or history was cleared, or no search was ever performed)...
+		searchQuery.value = ''; // Clear the search input field
+		url.searchParams.delete('q'); // Ensure no 'q' parameter is in the URL
+		// Update browser history to reflect the base state (no query, no song).
+		history.pushState({ query: null, song: null }, '', url.toString());
+		// Clear any potentially lingering search results when returning to a truly empty state.
+		searchResults.value = [];
+		console.log("Returned to base view (no previous query context).");
+	}
+
+	// 6. Optional: Scroll to the top of the page after navigating back.
+	nextTick(() => {
+		scrollToTop();
+	});
 }
 
 function selectFromHistory(historyItem) {
 	if (isLoadingLyrics.value || isLoadingConversion.value || isLoadingSearch.value || isLoadingGuess.value) {
 		return;
 	}
-	abortCurrentOperation('Selecting from history'); // Abort any ongoing task
+	if (selectedSong.value?.id === historyItem.id) {
+		console.log("History item already selected.");
+		return; // Avoid re-selecting the same item needlessly
+	}
+
+	abortCurrentOperation('Selecting from history');
 
 	console.log("Selecting from history:", historyItem.trackName);
 
-	// Clear search guess feedback when selecting from history
 	originalSearchQuery.value = '';
 	guessedSearchQuery.value = '';
-	noResultsFoundMessage.value = ''; // Clear no results message
+	noResultsFoundMessage.value = '';
+	searchResults.value = []; // Clear any search results
 
 	// Create the selectedSong object from history data
 	selectedSong.value = {
@@ -1635,12 +1375,11 @@ function selectFromHistory(historyItem) {
 		artistName: historyItem.artistName,
 		albumName: historyItem.albumName,
 		duration: historyItem.duration,
-		instrumental: historyItem.isInstrumental // Use stored instrumental status
+		instrumental: historyItem.isInstrumental
 	};
+	const songId = selectedSong.value.id;
 
-	// Attempt to deep copy lyrics data from history
 	try {
-		// Use structuredClone if available, fallback to JSON parse/stringify
 		processedLyrics.value = historyItem.processedLyricsData
 			? structuredClone(historyItem.processedLyricsData)
 			: null;
@@ -1652,38 +1391,47 @@ function selectFromHistory(historyItem) {
 				: null;
 		} catch (jsonError) {
 			console.error("Failed to deep copy history lyrics via JSON.", jsonError);
-			processedLyrics.value = null; // Fail safe
+			processedLyrics.value = null;
 			errorMessage.value = "Failed to load lyrics from history.";
 		}
 	}
 
-	searchResults.value = []; // Clear search results when selecting from history
 	errorMessage.value = ''; // Clear any previous errors
 
-	// Move the selected item to the top of the history list for MRU
+	// Update URL
+	const url = new URL(window.location);
+	url.searchParams.set('song', String(songId));
+	url.searchParams.delete('q');
+	history.pushState({ song: songId }, '', url);
+
+	// Move the selected item to the top of the history list
 	const index = searchHistory.value.findIndex(item => item.id === historyItem.id);
 	if (index > -1) {
 		const itemToMove = searchHistory.value.splice(index, 1)[0];
 		searchHistory.value.unshift(itemToMove);
-		// No need to save history here, the watcher will handle it
+		// Watcher saves history
 	}
 }
-
 
 function removeHistoryItem(index) {
 	if (index >= 0 && index < searchHistory.value.length) {
 		searchHistory.value.splice(index, 1);
+		// Watcher saves history
 	}
 }
 
 function clearHistory() {
-	abortCurrentOperation('Clearing history'); // Stop anything if history is cleared
+	abortCurrentOperation('Clearing history');
 	searchHistory.value = [];
-	originalSearchQuery.value = ''; // Clear guess info
-	guessedSearchQuery.value = '';  // Clear guess info
-	noResultsFoundMessage.value = ''; // Clear no results message
+	originalSearchQuery.value = '';
+	guessedSearchQuery.value = '';
+	noResultsFoundMessage.value = '';
+	// No URL change needed here
 }
 
+function scrollToTop() {
+	window.scrollTo({ top: 0, behavior: 'smooth' });
+}
 
 // --- Helper Functions ---
 function formatDuration(seconds) {
@@ -1693,253 +1441,299 @@ function formatDuration(seconds) {
 	return `${minutes}:${remainingSeconds.toString().padStart(2, '0')}`;
 }
 
-// Modified addToHistory to accept optional lyrics data immediately
 function addToHistory(songData, isInstrumental, lyrics = null) {
+	// Same implementation as before...
 	if (!songData || songData.id === undefined || songData.id === null) {
 		console.warn("Attempted to add invalid song stub to history:", songData);
 		return;
 	}
-
-	// Remove existing entry if it exists
 	const existingIndex = searchHistory.value.findIndex(item => item.id === songData.id);
-	if (existingIndex > -1) {
-		searchHistory.value.splice(existingIndex, 1);
-	}
-
-	// Prepare lyrics data for storage (attempt deep clone)
+	if (existingIndex > -1) searchHistory.value.splice(existingIndex, 1);
 	let lyricsToStore = null;
 	if (lyrics && !isInstrumental) {
-		try {
-			lyricsToStore = structuredClone(lyrics);
-		} catch (e) {
-			console.warn("structuredClone failed for immediate history add, using JSON fallback.", e);
-			try {
-				lyricsToStore = JSON.parse(JSON.stringify(lyrics));
-			} catch (jsonError) {
-				console.error("Failed to clone lyrics for history via JSON:", jsonError);
-				lyricsToStore = null; // Store null if cloning fails
-			}
+		try { lyricsToStore = structuredClone(lyrics); }
+		catch (e) {
+			console.warn("structuredClone failed history add, JSON fallback.", e);
+			try { lyricsToStore = JSON.parse(JSON.stringify(lyrics)); }
+			catch (jsonError) { console.error("Failed clone lyrics history JSON:", jsonError); lyricsToStore = null; }
 		}
 	}
-
-	// Create the new history entry
 	const entryData = {
 		id: songData.id,
 		trackName: songData.trackName,
 		artistName: songData.artistName,
-		albumName: songData.albumName || null, // Ensure albumName exists
+		albumName: songData.albumName || null,
 		duration: songData.duration,
-		isInstrumental: isInstrumental, // Store the definitive instrumental status
-		processedLyricsData: lyricsToStore // Store the cloned lyrics (or null)
+		isInstrumental: isInstrumental,
+		processedLyricsData: lyricsToStore
 	};
-
-	// Add to the beginning of the array
 	searchHistory.value.unshift(entryData);
+	if (searchHistory.value.length > MAX_HISTORY) searchHistory.value.pop();
+	// Watcher saves history
+}
 
-	// Limit history size
-	if (searchHistory.value.length > MAX_HISTORY) {
-		searchHistory.value.pop();
+// --- Lifecycle & Persistence ---
+
+async function loadSongFromUrl(songIdStr) {
+	const id = parseInt(songIdStr, 10);
+	if (isNaN(id)) {
+		console.error("Invalid song ID in URL:", songIdStr);
+		errorMessage.value = "Invalid song ID in URL.";
+		history.replaceState(null, '', window.location.pathname);
+		return;
 	}
-	// Watcher will save the updated history to localStorage
+
+	console.log("Attempting to load song from URL:", id);
+
+	if (selectedSong.value?.id === id && !isLoadingLyrics.value && !isLoadingConversion.value) {
+		console.log("Song already loaded and not loading.");
+		// Ensure URL is correct (might have been navigated away and back)
+		const url = new URL(window.location);
+		if (url.searchParams.get('song') !== String(id)) {
+			url.searchParams.set('song', String(id));
+			url.searchParams.delete('q');
+			history.replaceState({ song: id }, '', url);
+		}
+		return;
+	}
+
+	const historyItem = searchHistory.value.find(item => item.id === id);
+
+	if (historyItem) {
+		console.log("Found song details in history for URL load.");
+		// Pass history item to selectSong, marking as initial load
+		await selectSong(historyItem, true); // selectSong now handles cache check
+		// URL is updated inside selectSong using replaceState if cached
+	} else {
+		console.log("Song not in history, fetching details/lyrics for URL load...");
+		// Pass minimal data, selectSong will fetch
+		await selectSong({ id: id, trackName: "Loading...", artistName: "", albumName: "", duration: 0 }, true);
+		// If fetch succeeded, ensure URL reflects final state
+		if (selectedSong.value?.id === id) {
+			const url = new URL(window.location);
+			url.searchParams.set('song', String(id));
+			url.searchParams.delete('q');
+			// Use replaceState here because it's completing the initial load state
+			history.replaceState({ song: id }, '', url);
+		}
+	}
+}
+
+async function handlePopState(event) {
+	console.log("Popstate triggered:", window.location.search, event.state);
+	abortCurrentOperation('Browser navigation');
+
+	const urlParams = new URLSearchParams(window.location.search);
+	const songIdParam = urlParams.get('song');
+	const queryParam = urlParams.get('q');
+
+	if (songIdParam) {
+		const id = parseInt(songIdParam, 10);
+		if (isNaN(id)) return;
+		if (!selectedSong.value || selectedSong.value.id !== id) {
+			console.log("Popstate: Loading song", id);
+			await loadSongFromUrl(String(id));
+		} else {
+			console.log("Popstate: Song", id, "already selected. Ensuring view consistency.");
+			searchResults.value = []; // Ensure results are hidden
+			noResultsFoundMessage.value = '';
+		}
+	} else if (queryParam) {
+		// Only re-run search if query differs, or if navigating back from a song view,
+		// or if results aren't currently shown for this query.
+		const shouldRunSearch = searchQuery.value !== queryParam || selectedSong.value || (lastSearchedQuery.value === queryParam && searchResults.value.length === 0 && !isLoadingSearch.value && !noResultsFoundMessage.value);
+
+		if (shouldRunSearch) {
+			console.log("Popstate: Running search for", queryParam);
+			searchQuery.value = queryParam;
+			// Clear song view state
+			selectedSong.value = null;
+			processedLyrics.value = null;
+			errorMessage.value = '';
+			// Let handleSearch manage its state and history push
+			await handleSearch();
+		} else {
+			console.log("Popstate: Already in search state for", queryParam);
+			// Ensure consistency: Clear song view, show results/history
+			selectedSong.value = null;
+			processedLyrics.value = null;
+			errorMessage.value = '';
+			// Ensure search results are visible if they exist for this query
+			if (lastSearchedQuery.value !== queryParam) {
+				// This case shouldn't happen often due to shouldRunSearch logic, but as fallback:
+				searchQuery.value = queryParam;
+				await handleSearch();
+			}
+		}
+	} else {
+		// Base state (no query, no song)
+		console.log("Popstate: Returning to base state (history/initial view)");
+		selectedSong.value = null;
+		processedLyrics.value = null;
+		searchResults.value = []; // Clear results
+		searchQuery.value = '';
+		errorMessage.value = '';
+		noResultsFoundMessage.value = '';
+		originalSearchQuery.value = '';
+		guessedSearchQuery.value = '';
+		lastSearchedQuery.value = '';
+	}
 }
 
 
-// --- Lifecycle & Persistence ---
-onMounted(() => {
+onMounted(async () => {
 	// Load API Key (URL param first, then localStorage)
 	const urlParams = new URLSearchParams(window.location.search);
 	const keyFromUrl = urlParams.get('gemini_key');
 	let keyLoaded = false;
-
 	if (keyFromUrl) {
 		console.log("Found Gemini key in URL parameter.");
-		geminiApiKey.value = keyFromUrl;
-		showApiKeyInput.value = true; // Show input if key came from URL
-		keyLoaded = true;
-		// Clean the key from the URL
-		try {
-			const nextURL = new URL(window.location);
-			nextURL.searchParams.delete('gemini_key');
-			history.replaceState(null, '', nextURL.toString());
-		} catch (e) { console.warn("Could not remove key from URL history.", e); }
+		geminiApiKey.value = keyFromUrl; showApiKeyInput.value = true; keyLoaded = true;
+		try { const nextURL = new URL(window.location); nextURL.searchParams.delete('gemini_key'); history.replaceState(null, '', nextURL.toString()); }
+		catch (e) { console.warn("Could not remove key from URL history.", e); }
 	}
-
-	if (!keyLoaded) {
-		const storedKey = localStorage.getItem('geminiApiKey');
-		if (storedKey) {
-			geminiApiKey.value = storedKey;
-			keyLoaded = true;
-		}
-	}
-	// Decide whether to show input initially based on whether a key is loaded
-	// showApiKeyInput.value = !keyLoaded; // Option: Show if no key found initially
+	if (!keyLoaded) { const storedKey = localStorage.getItem('geminiApiKey'); if (storedKey) { geminiApiKey.value = storedKey; keyLoaded = true; } }
 
 	// Load Search History
 	const storedHistory = localStorage.getItem('karaokeSearchHistory');
 	if (storedHistory) {
 		try {
 			const parsedHistory = JSON.parse(storedHistory);
-			// Basic validation of history items
 			if (Array.isArray(parsedHistory)) {
 				searchHistory.value = parsedHistory.filter(item =>
-					item && typeof item.id === 'number' &&
-					typeof item.trackName === 'string' && item.trackName &&
-					typeof item.artistName === 'string' && item.artistName &&
-					(item.albumName === null || typeof item.albumName === 'string') && // Allow null album
-					typeof item.duration === 'number' && item.duration >= 0 &&
-					typeof item.isInstrumental === 'boolean' &&
+					item && typeof item.id === 'number' && typeof item.trackName === 'string' && item.trackName && typeof item.artistName === 'string' && item.artistName &&
+					(item.albumName === null || typeof item.albumName === 'string') && typeof item.duration === 'number' && item.duration >= 0 && typeof item.isInstrumental === 'boolean' &&
 					(item.processedLyricsData === null || (typeof item.processedLyricsData === 'object' && typeof item.processedLyricsData.isChinese === 'boolean' && Array.isArray(item.processedLyricsData.lines)))
-				).slice(0, MAX_HISTORY); // Limit loaded history size
-			} else {
-				console.warn("Stored history is not an array, clearing.");
-				localStorage.removeItem('karaokeSearchHistory');
-			}
-		} catch (e) {
-			console.error("Failed to parse search history from localStorage:", e);
-			localStorage.removeItem('karaokeSearchHistory'); // Clear corrupted history
-		}
+				).slice(0, MAX_HISTORY);
+			} else { localStorage.removeItem('karaokeSearchHistory'); }
+		} catch (e) { console.error("Failed to parse search history:", e); localStorage.removeItem('karaokeSearchHistory'); }
 	}
 
-	// Check if tiny-pinyin is supported (optional, for debugging)
-	if (!pinyin.isSupported()) {
-		console.warn("Warning: Tiny-pinyin library may not be supported in this browser environment. Local pinyin conversion might fail.");
-		// Optionally show a persistent warning to the user?
+	// Check tiny-pinyin support
+	if (!pinyin.isSupported()) console.warn("Warning: Tiny-pinyin may not be supported. Local conversion might fail.");
+
+	// --- Initial Load Routing ---
+	window.addEventListener('popstate', handlePopState);
+
+	const songIdParam = urlParams.get('song');
+	const queryParam = urlParams.get('q');
+
+	if (songIdParam) {
+		await loadSongFromUrl(songIdParam);
+	} else if (queryParam) {
+		console.log("Initial load: Restoring search from URL:", queryParam);
+		searchQuery.value = queryParam;
+		await handleSearch(); // Run search based on URL
+	} else {
+		console.log("Initial load: No params. Showing history/initial view.");
+		// Set base state in history API
+		history.replaceState({ query: null, song: null }, '', window.location.pathname);
 	}
 });
+
+onUnmounted(() => {
+	window.removeEventListener('popstate', handlePopState);
+	abortCurrentOperation('Component unmounted'); // Clean up any running ops
+});
+
 
 // Watchers for persistence
 watch(geminiApiKey, (newKey) => {
-	if (newKey) {
-		localStorage.setItem('geminiApiKey', newKey);
-	} else {
-		localStorage.removeItem('geminiApiKey');
-	}
+	if (newKey) localStorage.setItem('geminiApiKey', newKey);
+	else localStorage.removeItem('geminiApiKey');
 });
 
 watch(searchHistory, (newHistory) => {
-	try {
-		// Throttle saving? For now, save on every change.
-		localStorage.setItem('karaokeSearchHistory', JSON.stringify(newHistory));
-	} catch (e) {
-		console.error("Failed to save search history to localStorage:", e);
-		// Maybe alert user if storage is full?
-	}
-}, { deep: true }); // Deep watch needed for changes within history items
-
+	try { localStorage.setItem('karaokeSearchHistory', JSON.stringify(newHistory)); }
+	catch (e) { console.error("Failed to save search history:", e); }
+}, { deep: true });
 
 // Watcher to Update History Entry AFTER Gemini Conversion Finishes
-watch([isLoadingConversion, errorMessage, processedLyrics], ([loading, errorMsg, lyrics], [prevLoading, prevErrorMsg, prevLyrics]) => {
+watch([isLoadingConversion, errorMessage, processedLyrics, selectedSong], ([loading, errorMsg, lyrics, currentSong], [prevLoading, prevErrorMsg, prevLyrics, prevSong]) => {
 	// Trigger condition: Conversion *finished* (was loading, now isn't) AND a song is selected
-	if (prevLoading && !loading && selectedSong.value) {
+	const songJustSelected = currentSong && (!prevSong || prevSong.id !== currentSong.id);
+	const conversionJustFinished = prevLoading && !loading;
 
-		// Determine if the conversion that just finished was likely the Gemini fallback
-		const likelyGeminiUsed = conversionProgress.value?.includes('Cloud') ||
-			conversionProgress.value?.includes('Gemini') ||
-			conversionProgress.value?.includes('API Key Required') || // If it failed due to missing key
-			(errorMsg && errorMsg.includes('Gemini')); // Add check for Gemini error message
+	// Only proceed if conversion finished AND there's a selected song
+	if (conversionJustFinished && currentSong) {
+		const songId = currentSong.id; // ID of the song for which conversion likely finished
+
+		// Heuristic check if Gemini was likely involved (more reliable than progress string)
+		// Check if local conversion failed OR API key exists (implying Gemini could have been used)
+		const localConversionFailed = errorMessage.value?.includes('Local conversion failed') || errorMessage.value?.includes('not supported');
+		const geminiLikelyUsed = localConversionFailed || !!geminiApiKey.value;
 
 
-		if (!likelyGeminiUsed) {
-			// console.log("Skipping history update watcher: Likely local conversion or not applicable.");
+		if (!geminiLikelyUsed) {
+			// console.log("Skipping history update watcher: Likely successful local conversion.");
 			return;
 		}
 
-		// Get the final state of abort/cancel from progress or error messages
-		const wasAborted = currentAbortController.value?.signal?.aborted || // Check current controller state
+		const wasAborted = currentAbortController.value?.signal?.aborted || // Check controller state (might be null if finished)
 			errorMsg?.toLowerCase().includes('cancel') ||
 			errorMsg?.toLowerCase().includes('abort') ||
 			conversionProgress.value?.toLowerCase().includes('(cancelled)');
 
-
 		if (wasAborted) {
-			console.log("Skipping history lyrics update from watcher due to cancellation/abort.");
-			// Ensure history entry exists but clear lyrics
-			const historyIndex = searchHistory.value.findIndex(item => item.id === selectedSong.value.id);
+			console.log(`History watcher: Conversion for song ${songId} was aborted/cancelled. Ensuring lyrics are null in history.`);
+			const historyIndex = searchHistory.value.findIndex(item => item.id === songId);
 			if (historyIndex > -1) {
-				const currentIsInstrumental = selectedSong.value.instrumental; // Get current status
-				// Only update if lyrics data exists (meaning it wasn't already null)
-				if (searchHistory.value[historyIndex].processedLyricsData !== null || searchHistory.value[historyIndex].isInstrumental !== currentIsInstrumental) {
-					const updatedEntry = {
-						...searchHistory.value[historyIndex],
-						processedLyricsData: null, // Clear lyrics on abort
-						isInstrumental: currentIsInstrumental
-					};
+				// Only update if lyrics data is not already null or instrumental status changed
+				if (searchHistory.value[historyIndex].processedLyricsData !== null || searchHistory.value[historyIndex].isInstrumental !== currentSong.instrumental) {
+					const updatedEntry = { ...searchHistory.value[historyIndex], processedLyricsData: null, isInstrumental: currentSong.instrumental };
 					searchHistory.value.splice(historyIndex, 1, updatedEntry);
 				}
 			} else {
-				// Add entry if completely missing (shouldn't happen often now)
-				addToHistory(selectedSong.value, selectedSong.value.instrumental, null);
+				// Add entry if completely missing (less likely now)
+				addToHistory(currentSong, currentSong.instrumental, null);
 			}
-			return; // Stop processing for abort
+			return;
 		}
 
-		// Find the existing history entry for the current song
-		const historyIndex = searchHistory.value.findIndex(item => item.id === selectedSong.value.id);
+		// Find the existing history entry
+		const historyIndex = searchHistory.value.findIndex(item => item.id === songId);
 		if (historyIndex > -1) {
 			let lyricsToStore = null;
 			let success = false;
-			const currentIsInstrumental = selectedSong.value.instrumental; // Final instrumental status
+			const currentIsInstrumental = currentSong.instrumental;
 
-			// Check if conversion ended with a significant error that would prevent useful display
 			const criticalErrorOccurred = (errorMsg && (
-				errorMsg.toLowerCase().includes("error during conversion") ||
-				errorMsg.toLowerCase().includes("gemini api error") ||
-				errorMsg.toLowerCase().includes("api key required") ||
-				errorMsg.toLowerCase().includes("failed to parse") ||
-				errorMsg.toLowerCase().includes("blocked") ||
-				errorMsg.toLowerCase().includes("internal state error")
-			)) || conversionProgress.value?.toLowerCase().includes('(error');
-
+				errorMsg.toLowerCase().includes("error during conversion") || errorMsg.toLowerCase().includes("gemini api error") ||
+				errorMsg.toLowerCase().includes("api key required") || errorMsg.toLowerCase().includes("failed to parse") ||
+				errorMsg.toLowerCase().includes("blocked") || errorMsg.toLowerCase().includes("internal state error"))) ||
+				conversionProgress.value?.toLowerCase().includes('(error');
 
 			if (!currentIsInstrumental && lyrics && lyrics.lines && lyrics.lines.length > 0 && !criticalErrorOccurred) {
-				try {
-					lyricsToStore = structuredClone(lyrics);
-					success = true;
-				} catch (cloneError) {
-					console.warn("structuredClone failed for history watcher update, trying JSON fallback.", cloneError);
-					try {
-						lyricsToStore = JSON.parse(JSON.stringify(lyrics));
-						success = true;
-					} catch (jsonError) {
-						console.error("Failed to clone final Gemini lyrics for history via JSON:", jsonError);
-						lyricsToStore = null; // Ensure null if clone fails
-						success = false;
-					}
+				try { lyricsToStore = structuredClone(lyrics); success = true; }
+				catch (cloneError) {
+					console.warn("structuredClone failed history watcher, JSON fallback.", cloneError);
+					try { lyricsToStore = JSON.parse(JSON.stringify(lyrics)); success = true; }
+					catch (jsonError) { console.error("Failed clone final Gemini lyrics history JSON:", jsonError); lyricsToStore = null; success = false; }
 				}
-			} else {
-				// Set lyricsToStore to null if instrumental, no lyrics, or critical error occurred
-				lyricsToStore = null;
-			}
+			} else { lyricsToStore = null; } // Null if instrumental, no lyrics, or critical error
 
-			// Create the updated entry with potentially new lyrics and confirmed instrumental status
-			const updatedEntry = {
-				...searchHistory.value[historyIndex],
-				processedLyricsData: lyricsToStore,
-				isInstrumental: currentIsInstrumental // Ensure history matches final state
-			};
+			const updatedEntry = { ...searchHistory.value[historyIndex], processedLyricsData: lyricsToStore, isInstrumental: currentIsInstrumental };
 
-			// Only update if something actually changed (using JSON compare for simplicity on complex objects)
-			const originalEntry = searchHistory.value[historyIndex];
-			let originalEntryString = '';
-			let updatedEntryString = '';
-			try { originalEntryString = JSON.stringify(originalEntry); } catch (e) { console.error("Error stringifying original history entry"); }
-			try { updatedEntryString = JSON.stringify(updatedEntry); } catch (e) { console.error("Error stringifying updated history entry"); }
-
-			if (updatedEntryString && originalEntryString !== updatedEntryString) {
-				searchHistory.value.splice(historyIndex, 1, updatedEntry);
-				console.log(`History updated via watcher for ${selectedSong.value.trackName}. Lyrics stored: ${success}, Instrumental: ${currentIsInstrumental}, Error: ${!!criticalErrorOccurred}`);
-			} else if (!originalEntryString || !updatedEntryString) {
-				// Fallback update if stringify failed
-				searchHistory.value.splice(historyIndex, 1, updatedEntry);
+			// Update only if data actually changed
+			try {
+				const originalEntryString = JSON.stringify(searchHistory.value[historyIndex]);
+				const updatedEntryString = JSON.stringify(updatedEntry);
+				if (originalEntryString !== updatedEntryString) {
+					searchHistory.value.splice(historyIndex, 1, updatedEntry);
+					console.log(`History updated via watcher for ${currentSong.trackName}. Lyrics stored: ${success}, Instrumental: ${currentIsInstrumental}, Error: ${!!criticalErrorOccurred}`);
+				}
+			} catch (stringifyError) {
+				console.error("Error comparing history entries, updating anyway:", stringifyError);
+				searchHistory.value.splice(historyIndex, 1, updatedEntry); // Update as fallback
 			}
 
 		} else {
-			// Add fresh entry if missing (e.g., refresh scenario where it was deleted first)
-			console.warn("Watcher adding history entry on Gemini conversion end as it wasn't found:", selectedSong.value?.trackName);
-			addToHistory(selectedSong.value, selectedSong.value.instrumental, processedLyrics.value);
+			// Add fresh entry if missing (e.g., refresh scenario)
+			console.warn(`Watcher adding history entry on Gemini end as it wasn't found: ${currentSong.trackName}`);
+			addToHistory(currentSong, currentSong.instrumental, lyrics); // Add with final lyrics state
 		}
 	}
-});
+}, { deep: true }); // Deep watch needed for lyrics object
 
 </script>
 
@@ -1976,7 +1770,6 @@ watch([isLoadingConversion, errorMessage, processedLyrics], ([loading, errorMsg,
 	/* 20px */
 	--font-size-xxl: 1.5rem;
 	/* 24px */
-	/* --status-message-min-height: 48px; /* REMOVED min-height variable */
 }
 
 html {
@@ -1991,12 +1784,10 @@ html {
 
 body {
 	font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Sans SC";
-	/* Added Noto Sans SC */
 	font-size: var(--font-size-base);
 	line-height: 1.6;
 	color: var(--text-color);
 	background-color: #e9eef2;
-	/* Slightly off-white background for body */
 	margin: 0;
 	padding: 0;
 	-webkit-font-smoothing: antialiased;
@@ -2006,21 +1797,15 @@ body {
 .karaoke-app {
 	width: 90svw;
 	max-width: 800px;
-	/* Max width on larger screens */
 	margin: 10px auto;
-	/* Reduced margin */
 	padding: 15px;
-	/* Reduced padding */
 	border: 1px solid var(--medium-gray);
 	border-radius: 8px;
 	background-color: var(--bg-color);
 	box-shadow: 0 2px 10px rgba(0, 0, 0, 0.1);
 	display: flex;
-	/* Use flexbox for layout */
 	flex-direction: column;
-	/* Stack children vertically */
 	padding-bottom: 40px;
-	/* Add padding at the bottom to prevent footer overlap */
 }
 
 h1,
@@ -2029,7 +1814,6 @@ h3 {
 	text-align: center;
 	color: var(--text-color);
 	margin-top: 0;
-	/* Remove default top margin */
 }
 
 h1 {
@@ -2053,20 +1837,15 @@ h3 {
 /* API Key Toggle & Section */
 .api-key-toggle {
 	text-align: right;
-	/* Align to the right */
 	margin-bottom: 10px;
-	/* Reduced margin */
 }
 
 .toggle-api-key-button {
-	/* Subtle Link Style */
 	background: none;
 	border: none;
 	color: var(--text-muted);
 	padding: 2px 4px;
-	/* Minimal padding */
 	font-size: var(--font-size-smaller);
-	/* Smaller font */
 	text-decoration: underline;
 	cursor: pointer;
 	transition: color 0.2s;
@@ -2074,9 +1853,7 @@ h3 {
 
 .toggle-api-key-button:hover {
 	color: var(--primary-color);
-	/* Change color on hover */
 }
-
 
 .api-key-section {
 	margin-bottom: 20px;
@@ -2090,30 +1867,23 @@ h3 {
 
 .api-key-section label {
 	margin-bottom: 5px;
-	/* Space below label */
 	font-weight: bold;
 	display: block;
-	/* Ensure label is on its own line */
 	font-size: var(--font-size-small);
-	/* Slightly smaller label */
 }
 
 .api-key-section input {
 	padding: 10px;
-	/* Slightly larger padding for easier tap */
 	border: 1px solid var(--medium-gray);
 	border-radius: 4px;
 	width: 100%;
-	/* Full width */
 	font-size: 1rem;
-	/* Match base font size */
 }
 
 .api-key-notice {
 	font-size: var(--font-size-smaller);
 	color: var(--text-muted);
 	margin-top: 10px;
-	/* Increased margin */
 	line-height: 1.4;
 }
 
@@ -2121,75 +1891,122 @@ h3 {
 .search-section {
 	display: flex;
 	flex-direction: column;
-	/* Stack vertically by default */
 	margin-bottom: 5px;
-	/* Reduced margin, feedback goes below */
+	gap: 10px;
+	/* Add gap between input wrapper and search button */
 }
 
-.search-section input {
+/* Wrapper for input and clear button */
+.search-input-wrapper {
+	position: relative;
+	/* Needed for absolute positioning of clear button */
+	display: flex;
+	/* Use flex to manage input width */
+	flex-grow: 1;
+	/* Allow wrapper to grow on desktop */
+}
+
+.search-input-wrapper input[type="text"] {
 	padding: 12px;
-	/* Larger padding */
 	border: 1px solid var(--medium-gray);
 	border-radius: 4px;
-	/* Rounded corners */
+	/* Default rounded corners */
 	font-size: 1rem;
-	margin-bottom: 10px;
-	/* Space between input and button */
-	width: 100%;
-	/* Full width */
 	-webkit-appearance: none;
-	/* Prevent iOS styling */
+	/* Remove default iOS styling */
+	appearance: none;
+	flex-grow: 1;
+	/* Make input take available space */
+	padding-right: 35px;
+	/* Add padding to prevent text overlap with button */
+	margin-bottom: 0;
+	/* Remove bottom margin from input */
+	width: 100%;
+	/* Ensure full width within wrapper */
 }
 
-.search-section button {
+/* Clear Search Button */
+.clear-search-button {
+	position: absolute;
+	right: 5px;
+	top: 50%;
+	transform: translateY(-50%);
+	background: none;
+	border: none;
+	color: var(--dark-gray);
+	font-size: 1.4rem;
+	/* Adjust size */
+	line-height: 1;
+	padding: 5px;
+	cursor: pointer;
+	height: auto;
+	/* Override general button height if needed */
+	min-height: unset;
+	width: auto;
+	/* Override general button width */
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	transition: color 0.2s;
+	z-index: 2;
+	/* Ensure it's above the input */
+}
+
+.clear-search-button:hover {
+	color: var(--text-color);
+}
+
+/* Main Search Button */
+.search-section>button:not(.clear-search-button) {
 	padding: 12px 15px;
-	/* Matching padding */
 	border: 1px solid var(--primary-color);
 	background-color: var(--primary-color);
 	color: white;
 	border-radius: 4px;
-	/* Rounded corners */
+	/* Default rounded corners */
 	cursor: pointer;
 	transition: background-color 0.2s;
 	font-size: 1rem;
 	width: 100%;
-	/* Full width */
+	/* Full width by default */
 	min-height: 46px;
-	/* Match input height roughly */
 	display: flex;
 	align-items: center;
 	justify-content: center;
+	flex-shrink: 0;
+	/* Prevent shrinking */
 }
 
-.search-section button:hover:not(:disabled) {
+.search-section>button:not(.clear-search-button):hover:not(:disabled) {
 	background-color: var(--primary-hover-color);
 }
 
-.search-section button:disabled {
+.search-section>button:not(.clear-search-button):disabled {
 	background-color: #aaa;
 	border-color: var(--dark-gray);
 	cursor: not-allowed;
 }
 
-/* Search Guess Feedback */
+
+/* Search Guess Feedback & Top Status Messages */
+.status-messages-top {
+	margin-top: 5px;
+	margin-bottom: 15px;
+}
+
 .search-guess-feedback {
 	padding: 8px 12px;
-	margin: 5px 0 15px 0;
-	/* Margin top/bottom */
+	margin: 5px 0 0 0;
 	background-color: #e7f3fe;
-	/* Light blue background */
 	border: 1px solid #b3d7ff;
-	/* Blue border */
 	border-radius: 4px;
 	font-size: var(--font-size-small);
 	color: #0c5464;
-	/* Darker blue text */
 	text-align: center;
 }
 
 .search-guess-feedback b {
 	font-weight: 600;
-	/* Slightly bolder */
 }
 
 .search-guess-feedback .link-button {
@@ -2200,7 +2017,6 @@ h3 {
 	padding: 0 2px;
 	margin: 0;
 	font-size: inherit;
-	/* Match surrounding text */
 	cursor: pointer;
 }
 
@@ -2209,8 +2025,7 @@ h3 {
 }
 
 
-/* Status Message Area (MOVED & ADJUSTED) */
-/* General container for both top (no-results) and bottom messages */
+/* Status Message Area (General & Bottom) */
 .status-messages {
 	padding: 5px 0;
 	display: flex;
@@ -2221,38 +2036,27 @@ h3 {
 	width: 100%;
 }
 
-/* Specific style for the bottom status area */
-/* Now identified by class AND v-if presence */
 .status-messages-bottom {
-	/* min-height: var(--status-message-min-height); /* REMOVED min-height */
 	padding: 10px 0;
-	/* Add some padding when visible */
 	margin-top: 15px;
-	/* Add margin above when visible */
-	/* margin-top: auto; /* REMOVED - Let it flow naturally */
 }
 
-/* Style for the no-results message container (uses .status-messages base) */
 .no-results-message {
 	margin: 10px 0 15px 0;
 	padding: 0;
-	/* Reset padding if reusing */
 }
 
 .no-results-message .error {
 	margin: 0;
-	/* Remove margin from nested error div */
 }
 
-
-/* Loading / Error Messages (within status area) */
+/* Loading / Error Messages */
 .loading,
 .error {
 	text-align: center;
 	padding: 10px 15px;
 	border-radius: 4px;
 	margin: 0;
-	/* Remove margin, handled by parent gap/padding */
 	font-size: var(--font-size-base);
 	width: 100%;
 	box-sizing: border-box;
@@ -2269,6 +2073,9 @@ h3 {
 	background-color: var(--error-bg);
 	border: 1px solid var(--error-border);
 	white-space: pre-wrap;
+	/* Allow wrapping */
+	word-wrap: break-word;
+	/* Break long words if needed */
 }
 
 
@@ -2284,7 +2091,6 @@ h3 {
 .search-history h2 {
 	margin-bottom: 15px;
 	text-align: left;
-	/* Align left on mobile */
 }
 
 .search-results ul,
@@ -2297,7 +2103,6 @@ h3 {
 .search-results li,
 .search-history li.history-item {
 	margin-bottom: 10px;
-	/* Increased spacing */
 }
 
 .search-history li.history-item {
@@ -2311,21 +2116,18 @@ h3 {
 	border: none;
 	color: var(--primary-color);
 	text-decoration: none;
-	/* Remove underline for cleaner look */
 	cursor: pointer;
 	padding: 8px 5px;
-	/* Increased padding for tap area */
 	text-align: left;
 	font-size: 1rem;
-	/* Match base font size */
 	border-radius: 3px;
 	flex-grow: 1;
 	line-height: 1.4;
-	/* Improve readability */
 	display: block;
-	/* Ensure it takes width */
 	width: calc(100% - 45px);
-	/* Adjust width to leave space for remove btn */
+	/* Adjust width calculation based on remove button */
+	overflow-wrap: break-word;
+	/* Wrap long song titles */
 }
 
 .search-results button:hover:not(:disabled),
@@ -2349,9 +2151,7 @@ button.history-remove-button {
 	color: var(--danger-color);
 	cursor: pointer;
 	padding: 5px 10px;
-	/* Adjusted padding */
 	font-size: 1.3em;
-	/* Larger 'X' */
 	font-weight: normal;
 	line-height: 1;
 	margin-left: 10px;
@@ -2359,9 +2159,7 @@ button.history-remove-button {
 	flex-shrink: 0;
 	transition: background-color 0.2s, border-color 0.2s, color 0.2s;
 	width: 35px;
-	/* Fixed width */
 	height: 35px;
-	/* Fixed height */
 	display: flex;
 	align-items: center;
 	justify-content: center;
@@ -2392,15 +2190,14 @@ button.history-remove-button:hover:not(:disabled) {
 /* Lyrics Display */
 .lyrics-display {
 	margin-bottom: 20px;
-	/* Space before status or back button */
 	border-top: 1px solid var(--light-gray);
 	padding-top: 15px;
 	position: relative;
 	flex-grow: 1;
+	/* Allow lyrics section to grow */
 	display: flex;
 	flex-direction: column;
 }
-
 
 .song-header {
 	display: flex;
@@ -2408,7 +2205,6 @@ button.history-remove-button:hover:not(:disabled) {
 	align-items: center;
 	margin-bottom: 15px;
 	flex-shrink: 0;
-	/* Prevent header from shrinking */
 }
 
 .lyrics-display h2,
@@ -2418,7 +2214,8 @@ button.history-remove-button:hover:not(:disabled) {
 	margin-right: 0;
 	margin-left: 0;
 	flex-shrink: 0;
-	/* Prevent text from shrinking */
+	overflow-wrap: break-word;
+	/* Wrap long titles/names */
 }
 
 .lyrics-display h2 {
@@ -2441,8 +2238,10 @@ button.history-remove-button:hover:not(:disabled) {
 	display: block;
 }
 
+/* Common Button Styles (Top Header and Bottom Area) */
 .back-button,
-.refresh-button {
+.refresh-button,
+.back-to-top-button {
 	display: inline-block;
 	background: var(--light-gray);
 	border: 1px solid var(--medium-gray);
@@ -2456,13 +2255,15 @@ button.history-remove-button:hover:not(:disabled) {
 }
 
 .back-button:hover:not(:disabled),
-.refresh-button:hover:not(:disabled) {
+.refresh-button:hover:not(:disabled),
+.back-to-top-button:hover:not(:disabled) {
 	background: #ddd;
 	border-color: #bbb;
 }
 
 .back-button:disabled,
-.refresh-button:disabled {
+.refresh-button:disabled,
+.back-to-top-button:disabled {
 	background: #f0f0f0;
 	border-color: #ddd;
 	color: var(--dark-gray);
@@ -2477,17 +2278,15 @@ button.history-remove-button:hover:not(:disabled) {
 	padding: 15px;
 	border-radius: 4px;
 	box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
-	min-height: 100px;
 	overflow-wrap: break-word;
+	/* Ensure long words wrap */
 	overflow-y: auto;
-	/* Allow vertical scrolling for long lyrics */
+	/* Allow scrolling if content overflows */
 	flex-grow: 1;
-	/* Allow content to expand */
+	/* Allow content area to expand */
 	-webkit-overflow-scrolling: touch;
 	/* Smooth scrolling on iOS */
-	/* Add max-height if needed, e.g., max-height: calc(100svh - 300px); */
 }
-
 
 .lyrics-plain {
 	white-space: pre-wrap;
@@ -2500,13 +2299,17 @@ button.history-remove-button:hover:not(:disabled) {
 	min-height: 1.2em;
 	/* Ensure empty lines take space */
 	font-size: var(--font-size-large);
-	/* Slightly larger for plain lyrics */
 }
 
-.lyrics-plain p:empty::before {
+.lyrics-plain p:empty::before,
+.lyrics-plain p:has(br):empty::before
+
+/* Handle lines with just <br> */
+	{
 	content: '\00a0';
-	/* Non-breaking space */
+	/* Non-breaking space for empty lines */
 	display: inline-block;
+	/* Needs display to take space */
 }
 
 /* Chinese Lyrics Specific Styles */
@@ -2517,38 +2320,31 @@ button.history-remove-button:hover:not(:disabled) {
 .lyrics-chinese .lyrics-line {
 	margin-bottom: 1em;
 	padding-bottom: 0.25em;
-	/* Spacing below line */
 	display: flex;
-	/* Use flex for layout */
 	flex-wrap: wrap;
-	/* Allow items (tag, char-pairs) to wrap */
 	align-items: flex-start;
-	/* Align items to the top of the line */
+	/* Align pinyin/char pairs to top */
 	text-align: left;
-	/* Optional: Add subtle separator */
 	border-bottom: 2px dotted var(--light-gray);
 	min-height: 3.4em;
-	/* Adjust based on char+pinyin size + spacing */
+	/* Ensure consistent line height */
 	position: relative;
-	/* For potential absolute positioning if needed */
+	gap: 0.15em;
+	/* Small gap between char pairs */
 }
-
 
 .lyrics-chinese .lyrics-line:last-child {
 	margin-bottom: 0;
 	border-bottom: none;
-	/* No border on last line */
 }
 
 .singer-tag {
 	flex: 0 0 auto;
-	/* Don't grow or shrink, fixed width */
-	/* width: 60px; Allow width to be natural, up to max */
+	/* Don't grow or shrink */
 	max-width: 100px;
 	/* Limit tag width */
 	padding-right: 0.6em;
 	margin-right: 0.4em;
-	/* Space between tag and first character */
 	font-weight: bold;
 	color: var(--text-light);
 	font-size: var(--font-size-smaller);
@@ -2556,164 +2352,121 @@ button.history-remove-button:hover:not(:disabled) {
 	overflow: hidden;
 	text-overflow: ellipsis;
 	line-height: 1.4;
-	/* Match pinyin line height for alignment */
+	/* Adjust line height for tag */
 	padding-top: 0.1em;
-	/* Fine-tune vertical alignment with pinyin */
-	/* vertical-align: top; Not needed with flex align-items */
+	/* Align slightly with pinyin top */
+	align-self: flex-start;
+	/* Align tag itself to the top */
 }
 
 .char-pinyin-pair {
 	display: inline-flex;
-	/* Treat as inline block with flex capabilities */
 	flex-direction: column;
-	/* Stack pinyin above char */
 	align-items: center;
-	/* Center pinyin/char horizontally */
 	margin: 0 0.15em 0.8em 0.15em;
-	/* Adjusted horizontal margin slightly */
-	min-width: 1.7em;
+	/* Bottom margin creates space below char */
 	width: auto;
-	/* Allow width to adjust to content */
+	/* Let width be determined by content */
 	text-align: center;
 	vertical-align: top;
-	/* Align pairs to the top of the flex line */
+	/* Align pairs to the top */
 	position: relative;
-	/* Needed for absolute pinyin */
-	padding-top: 1.4em;
-	/* Reserve space for pinyin */
+	padding-top: 1em;
+	/* Space for pinyin */
 }
-
 
 .pinyin {
 	position: absolute;
-	/* Position above char */
 	top: 0;
 	left: 50%;
-	/* Center pinyin relative to the pair's width */
 	transform: translateX(-50%);
-	/* Complete the centering */
 	width: max-content;
-	/* Allow pinyin width to fit its content */
+	/* Fit pinyin width */
 	max-width: 150%;
-	/* Prevent excessively wide pinyin from overlapping too much, adjust as needed */
+	/* Allow slightly wider than char if needed */
 	padding: 0 3px;
-	/* Add slight horizontal padding */
 	box-sizing: border-box;
-	/* Include padding in width */
 	font-size: 0.7em;
-	/* Pinyin size relative to char */
 	color: var(--text-muted);
 	height: 1.4em;
-	/* Height of the pinyin line */
+	/* Fixed height for pinyin */
 	line-height: 1.2;
-	/* Line height within the pinyin span */
 	display: block;
 	white-space: nowrap;
 	overflow: hidden;
 	text-overflow: clip;
-	/* Still clip if it exceeds max-width */
+	/* Clip pinyin if too long */
 	font-family: inherit;
-	/* Use main font */
 	min-width: 1px;
+	/* Ensure it renders */
 	user-select: none;
-	/* Optional: Prevent selecting pinyin easily */
+	/* Prevent selecting pinyin easily */
 }
 
 .pinyin:empty::before {
 	content: '\00a0';
-	/* Use non-breaking space for empty pinyin */
+	/* Non-breaking space if pinyin is null/empty */
 }
 
 .char {
 	font-size: 1.3rem;
-	/* Character size (e.g., 20.8px) */
+	/* Character size */
 	line-height: 1.3;
-	/* Line height for the character */
 	display: block;
 	color: #111;
-	/* Darker character color */
 	min-width: 1em;
-	/* Ensure character itself has some minimum space */
+	/* Minimum width for spacing */
 	text-align: center;
-	/* Ensure character is centered */
-	/* Specify Chinese fonts first */
 	font-family: 'Noto Sans SC', 'Microsoft YaHei', system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
 }
 
-
 .lyrics-chinese .lyrics-line .char-pinyin-pair .char:empty::before {
 	content: '\00a0';
-	/* Non-breaking space for empty char placeholder if needed */
+	/* Non-breaking space if char is just whitespace */
 }
 
 /* Style for instrumental/no lyrics messages */
 .lyrics-display>div>p>i {
-	/* Target the italicized text */
 	display: block;
+	/* Needs to be block for alignment */
 	text-align: center;
 	font-size: var(--font-size-large);
 	color: var(--text-muted);
 	padding: 20px;
-	/* Add padding around message */
 	flex-grow: 1;
-	/* Allow message to take space */
+	/* Take up remaining space */
 	display: flex;
+	/* Use flex for centering */
 	align-items: center;
+	/* Vertical centering */
 	justify-content: center;
+	/* Horizontal centering */
 }
 
-/* --- NEW Styles for Back Button and Footer --- */
-
-.back-to-results-area {
+/* Bottom Buttons Area */
+.bottom-buttons-area {
 	padding: 15px 0 5px 0;
-	/* Padding around the button */
-	text-align: center;
-	/* Center the button */
+	display: flex;
+	justify-content: space-between;
+	align-items: center;
 	margin-top: auto;
-	/* Push towards bottom if lyrics content is short */
+	/* Push towards bottom */
 	border-top: 1px solid var(--light-gray);
-	/* Optional separator */
+	flex-shrink: 0;
+	/* Prevent shrinking */
 }
 
-.back-to-results-button {
-	background: var(--light-gray);
-	border: 1px solid var(--medium-gray);
-	padding: 10px 20px;
-	/* Make it a bit larger */
-	border-radius: 4px;
-	cursor: pointer;
-	font-size: var(--font-size-base);
-	/* Base font size */
-	color: var(--text-color);
-	transition: background-color 0.2s, border-color 0.2s;
-}
-
-.back-to-results-button:hover:not(:disabled) {
-	background: #ddd;
-	border-color: #bbb;
-}
-
-.back-to-results-button:disabled {
-	background: #f0f0f0;
-	border-color: #ddd;
-	color: var(--dark-gray);
-	cursor: not-allowed;
-}
 
 .app-footer {
 	text-align: center;
 	padding: 10px 15px;
-	/* Padding for the footer */
 	margin-top: 20px;
-	/* Space above the footer */
 	font-size: var(--font-size-smaller);
-	/* Smaller text */
 	color: var(--text-light);
-	/* Lighter text color */
 	border-top: 1px solid var(--light-gray);
-	/* Separator line */
 	width: 100%;
-	/* Ensure it spans width */
+	flex-shrink: 0;
+	/* Prevent shrinking */
 }
 
 
@@ -2723,7 +2476,6 @@ button.history-remove-button:hover:not(:disabled) {
 @media (min-width: 768px) {
 	.karaoke-app {
 		padding: 20px;
-		/* Restore some padding */
 		margin: 20px auto;
 	}
 
@@ -2731,93 +2483,103 @@ button.history-remove-button:hover:not(:disabled) {
 		font-size: 2rem;
 	}
 
-	/* 32px */
 	.search-section {
 		flex-direction: row;
-		/* Side-by-side layout */
+		align-items: stretch;
+		/* Align items vertically */
+		gap: 0;
+		/* Remove gap for desktop merged look */
 		margin-bottom: 5px;
-		/* Keep reduced margin */
+		/* Reset margin */
 	}
 
-	.search-section input {
-		flex-grow: 1;
-		margin-bottom: 0;
-		/* Remove bottom margin */
+	.search-input-wrapper {
 		margin-right: -1px;
-		/* Overlap border */
+		/* Overlap border with search button */
+	}
+
+	/* Ensure input keeps rounded corners only on left */
+	.search-input-wrapper input[type="text"] {
 		border-radius: 4px 0 0 4px;
-		/* Adjust border radius */
 		width: auto;
-		/* Reset width */
+		/* Allow shrinking/growing */
+		margin-bottom: 0;
+		/* Reset margin */
 	}
 
-	.search-section button {
+	/* Adjust clear button position slightly if needed for desktop */
+	.clear-search-button {
+		right: 8px;
+	}
+
+	/* Ensure main search button corners are correct */
+	.search-section>button:not(.clear-search-button) {
 		border-radius: 0 4px 4px 0;
-		/* Adjust border radius */
 		width: auto;
-		/* Reset width */
 		flex-shrink: 0;
-		/* Prevent button shrinking */
 		min-width: 120px;
-		/* Ensure button has decent width */
+		margin-bottom: 0;
+		/* Remove margin if any */
 	}
 
-	.search-guess-feedback {
-		text-align: left;
-		/* Align left on larger screens */
+	.status-messages-top {
 		margin-top: 8px;
 		margin-bottom: 18px;
 	}
 
+	.search-guess-feedback {
+		text-align: left;
+	}
 
 	.api-key-section {
 		flex-direction: row;
-		/* Layout horizontally */
 		align-items: center;
+		gap: 10px;
+		/* Add gap between elements */
 	}
 
 	.api-key-section label {
 		margin-bottom: 0;
-		margin-right: 10px;
+		margin-right: 0;
+		/* Remove fixed margin */
 		display: inline-block;
-		/* Inline label */
+		flex-shrink: 0;
+		/* Prevent label shrinking */
 	}
 
 	.api-key-section input {
 		width: auto;
-		/* Auto width */
-		min-width: 300px;
-		/* Minimum width */
-		margin-right: 10px;
+		min-width: 250px;
+		/* Adjust min width */
+		margin-right: 0;
+		/* Remove fixed margin */
 		flex-grow: 1;
 		/* Allow input to grow */
 	}
 
 	.api-key-notice {
 		margin-top: 0;
-		flex-shrink: 0;
-		/* Prevent notice shrinking */
-		max-width: 300px;
-		/* Limit notice width */
+		flex-shrink: 1;
+		/* Allow notice to shrink if needed */
+		max-width: none;
+		/* Remove max-width or adjust */
 		text-align: left;
+		margin-left: 5px;
+		/* Add small margin */
 	}
 
 	.lyrics-content {
 		padding: 20px;
-		/* Restore padding */
 	}
 
 	.char {
 		font-size: 1.4rem;
-		/* Larger chars on desktop */
 	}
 
 	.pinyin {
 		font-size: 0.65em;
-		/* Adjust pinyin size relative to larger char */
 	}
 
-	/* Status messages on desktop */
 	.status-messages {
 		flex-direction: row;
 		gap: 10px;
@@ -2826,29 +2588,28 @@ button.history-remove-button:hover:not(:disabled) {
 
 	.status-messages-bottom {
 		justify-content: flex-start;
-		/* Align bottom status left */
 		margin-top: 20px;
-		/* Adjust margin */
 		padding: 10px 0;
 	}
 
 	.no-results-message {
 		justify-content: center;
-		/* Keep no-results centered */
 	}
 
 	.status-messages .loading,
 	.status-messages .error {
 		width: auto;
-		/* Allow messages to size naturally */
+		/* Allow width based on content */
 		flex-grow: 1;
-		/* Allow messages to share space */
+		/* Allow growing */
+		flex-shrink: 1;
+		/* Allow shrinking */
 	}
 
-	.back-to-results-area {
-		text-align: right;
-		/* Align button right on desktop */
+	.bottom-buttons-area {
+		justify-content: space-between;
 	}
+
 }
 
 /* Smaller phone specific adjustments (Example: 400px) */
@@ -2857,54 +2618,48 @@ button.history-remove-button:hover:not(:disabled) {
 		font-size: var(--font-size-xl);
 	}
 
-	/* Further reduce H1 */
 	.lyrics-display h2 {
 		font-size: var(--font-size-large);
 	}
 
-	/* Reduce song title size */
 	.lyrics-display h3 {
 		font-size: var(--font-size-base);
 	}
 
-	/* Reduce artist size */
 	.char {
 		font-size: 1.1rem;
-		/* Slightly smaller chars on tiny screens */
 	}
 
 	.pinyin {
 		font-size: 0.7em;
-		/* Adjust pinyin size relative to char */
 	}
 
 	.char-pinyin-pair {
 		min-width: 1.7em;
-		/* Slightly reduce min-width */
-		/* Reverted change based on testing, keep auto */
+		/* Adjust spacing for smaller chars */
 		margin: 0 0.1em 0.6em 0.1em;
-		/* Adjust spacing */
+		/* Adjust margins */
 		padding-top: 1.3em;
-		/* Adjust pinyin space */
+		/* Adjust space for pinyin */
 	}
 
 	.lyrics-chinese .lyrics-line {
 		min-height: 3.0em;
-		/* Adjust line height */
+		/* Adjust min line height */
 	}
 
 	.back-button,
-	.refresh-button {
+	.refresh-button,
+	.back-to-top-button {
 		padding: 6px 10px;
-		/* Slightly smaller buttons */
+		/* Smaller padding */
 	}
 
 	.search-results button,
 	.search-history button.history-select-button {
 		font-size: 0.9rem;
-		/* Slightly smaller result text */
 		width: calc(100% - 42px);
-		/* Adjust for smaller remove button */
+		/* Recalculate based on smaller remove button */
 	}
 
 	button.history-remove-button {
@@ -2912,23 +2667,49 @@ button.history-remove-button:hover:not(:disabled) {
 		width: 32px;
 		height: 32px;
 		margin-left: 5px;
-		/* Reduce space */
+		/* Reduce margin */
 	}
 
 	.search-guess-feedback {
 		font-size: var(--font-size-smaller);
-		/* Smaller text on tiny screens */
-	}
-
-	.back-to-results-button {
-		font-size: 0.9rem;
-		/* Smaller button text on small screens */
-		padding: 8px 15px;
 	}
 
 	.app-footer {
 		font-size: 0.65rem;
-		/* Even smaller footer text */
+		/* Even smaller footer */
+	}
+
+	.clear-search-button {
+		font-size: 1.2rem;
+		/* Slightly smaller clear button */
+	}
+
+	.search-input-wrapper input[type="text"] {
+		padding-right: 30px;
+		/* Adjust padding for smaller clear button */
+	}
+}
+
+/* Mobile specific adjustments for search section (overrides desktop row layout) */
+@media (max-width: 767px) {
+	.search-section {
+		flex-direction: column;
+		/* Stack vertically */
+		gap: 10px;
+		/* Restore gap */
+	}
+
+	.search-input-wrapper input[type="text"] {
+		/* Ensure corners are rounded on mobile */
+		border-radius: 4px;
+		margin-right: 0;
+		/* Remove right margin */
+	}
+
+	.search-section>button:not(.clear-search-button) {
+		/* Ensure main search button is full width and rounded */
+		width: 100%;
+		border-radius: 4px;
 	}
 }
 </style>
