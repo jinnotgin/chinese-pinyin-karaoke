@@ -48,19 +48,35 @@
 
 			<!-- Display logic based on processedLyrics and instrumental flag -->
 			<div v-if="processedLyrics && processedLyrics.lines && processedLyrics.lines.length > 0" class="lyrics-content">
-				<!-- Render Chinese Lyrics with Pinyin -->
+
+				<!-- Render Chinese Lyrics with Pinyin AND Singer Tags -->
 				<div v-if="processedLyrics.isChinese" class="lyrics-chinese">
+					<!-- Iterate over line objects -->
 					<div v-for="(line, lineIndex) in processedLyrics.lines" :key="`line-${lineIndex}`" class="lyrics-line">
-						<span v-for="(item, itemIndex) in line" :key="`item-${lineIndex}-${itemIndex}`" class="char-pinyin-pair">
-							<span class="pinyin">{{ item.pinyin || ' ' }}</span>
+						<!-- Display Singer Tag if present (will now flow with content) -->
+						<span v-if="line.singerTag" class="singer-tag">
+							{{ line.singerTag }}
+						</span>
+						<!-- Iterate over character/pinyin pairs within the line's 'items' array -->
+						<span v-for="(item, itemIndex) in line.items" :key="`item-${lineIndex}-${itemIndex}`"
+							class="char-pinyin-pair">
+							<span class="pinyin">{{ item.pinyin || ' ' }}</span> <!-- Use non-breaking space for layout -->
 							<span class="char">{{ item.char }}</span>
+						</span>
+						<!-- Handle lines processed by Gemini that ended up empty (e.g., only contained whitespace) AND had no tag -->
+						<span v-if="!line.singerTag && line.items.length === 0" class="char-pinyin-pair">
+							<span class="pinyin"> </span> <!-- Non-breaking space -->
+							<span class="char"> </span> <!-- Non-breaking space -->
 						</span>
 					</div>
 				</div>
-				<!-- Render English/Other Lyrics -->
+
+				<!-- Render English/Other/Fallback Lyrics (Plain Text) -->
+				<!-- Now expects line.originalText from the fallback structure -->
 				<div v-else class="lyrics-plain">
-					<!-- Ensure line is treated as plain text -->
-					<p v-for="(line, index) in processedLyrics.lines" :key="`line-${index}`">{{ line || ' ' }}</p>
+					<p v-for="(line, index) in processedLyrics.lines" :key="`plain-line-${index}`">
+						{{ line.originalText || ' ' }} <!-- Non-breaking space for empty lines -->
+					</p>
 				</div>
 			</div>
 			<div v-else-if="selectedSong.instrumental">
@@ -96,7 +112,7 @@ const geminiApiKey = ref('');
 const searchQuery = ref('');
 const searchResults = ref([]);
 const selectedSong = ref(null); // Stores the full track info once selected + instrumental flag
-const processedLyrics = ref(null); // { isChinese: boolean, lines: string[] | Array<{char: string, pinyin: string | null}[]> } | null
+const processedLyrics = ref(null); // { isChinese: boolean, lines: Array<{ items: Array<{char, pinyin}>, singerTag: string|null }> | Array<{items: [], singerTag: null, originalText: string}> } | null
 const searchHistory = ref([]); // Stores past selected songs { id, trackName, ..., processedLyricsData: object | null, isInstrumental: boolean }
 
 const isLoadingSearch = ref(false);
@@ -106,7 +122,8 @@ const errorMessage = ref('');
 
 // --- Constants ---
 const LRCLIB_BASE_URL = 'https://lrclib.net';
-const GEMINI_API_URL = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent'; // Use Gemini 2.0 Flash model
+// Using Gemini 2.0 Flash model as specified
+const GEMINI_API_URL = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent';
 const CHINESE_REGEX = /[\u4E00-\u9FFF]/; // Basic check for CJK Unified Ideographs
 const MAX_HISTORY = 50; // Max number of history items
 
@@ -166,24 +183,29 @@ async function getLyrics(songId) {
 }
 
 async function convertChineseLyrics(plainLyrics) {
+	// API Key Check
 	if (!geminiApiKey.value) {
 		errorMessage.value = "Please enter your Gemini API Key to process Chinese lyrics.";
+		// Return structure for plain text display
 		return {
 			isChinese: false,
-			lines: plainLyrics ? plainLyrics.split('\n') : []
+			lines: plainLyrics ? plainLyrics.split('\n').map(line => ({ items: [], singerTag: null, originalText: line })) : []
 		};
 	}
+	// Non-Chinese Check
 	if (!plainLyrics || !CHINESE_REGEX.test(plainLyrics)) {
+		// Return structure for plain text display
 		return {
 			isChinese: false,
-			lines: plainLyrics ? plainLyrics.split('\n') : []
+			lines: plainLyrics ? plainLyrics.split('\n').map(line => ({ items: [], singerTag: null, originalText: line })) : []
 		};
 	}
 
 	isLoadingConversion.value = true;
 	errorMessage.value = '';
 
-	const schema = { /* ... (Schema remains the same) ... */
+	// MODIFIED SCHEMA: Added 'singerTag' to line items
+	const schema = {
 		type: "OBJECT",
 		properties: {
 			lines: {
@@ -191,11 +213,16 @@ async function convertChineseLyrics(plainLyrics) {
 				description: "An array where each element represents a line from the original lyrics.",
 				items: {
 					type: "OBJECT",
-					description: "Represents a single line with parallel arrays for characters and pinyin.",
+					description: "Represents a single line with its singer tag (if any), characters, and corresponding pinyin.",
 					properties: {
+						singerTag: { // NEW FIELD
+							type: "STRING",
+							nullable: true,
+							description: "The identified singer/speaker tag (e.g., '[MALE]', '[DUET]', '[John]') found at the beginning of the line, including brackets. Should be null if no such tag is detected at the very start of the line."
+						},
 						chars: {
 							type: "ARRAY",
-							description: "An array of single characters (Simplified Chinese or original non-Chinese) for the line.",
+							description: "An array of single characters (Simplified Chinese or original non-Chinese) for the *lyric portion* of the line (excluding the singer tag).",
 							items: { type: "STRING" }
 						},
 						pinyins: {
@@ -204,22 +231,28 @@ async function convertChineseLyrics(plainLyrics) {
 							items: { type: "STRING", nullable: true }
 						}
 					},
-					required: ["chars", "pinyins"]
+					required: ["singerTag", "chars", "pinyins"] // Make singerTag required (can be null)
 				}
 			}
 		},
 		required: ["lines"]
 	};
+
+	// MODIFIED PROMPT: Instructions for handling singer tags
 	const prompt = `
     Analyze the following song lyrics line by line.
     For each line:
-    1. Create an array of its characters. If a character is Traditional Chinese, convert it to its Simplified Chinese equivalent first. Keep non-Chinese characters (punctuation, spaces, Latin letters) as they are. Store this in a "chars" array.
-    2. Create a second array containing the Hanyu Pinyin for each corresponding character in the "chars" array.
-    3. If a character in the "chars" array is Simplified Chinese, provide its Pinyin.
-    4. If a character is not Chinese (e.g., punctuation, space, Latin letter), use null for its corresponding Pinyin value.
-    5. The Pinyin array ("pinyins") MUST have the exact same number of elements as the character array ("chars") for that line.
-    6. Maintain the original line breaks by representing each original line as one object containing the "chars" and "pinyins" arrays.
-    7. Return the result ONLY as a JSON object matching this exact schema: ${JSON.stringify(schema)}
+    1. Check if the line starts with a tag enclosed in square brackets, like '[TAG]'. This could indicate a singer or speaker.
+    2. If such a tag is found at the beginning:
+       a. Extract the complete tag (including brackets) and store it in the 'singerTag' property.
+       b. Treat the rest of the line *after* the tag (including any leading/trailing whitespace on this remaining part) as the actual lyric content.
+    3. If no such tag is found at the beginning, set the 'singerTag' property to null. Process the entire line as the lyric content.
+    4. For the lyric content (either the full line or the part after the tag):
+       a. Create an array of its characters. Convert Traditional Chinese to Simplified Chinese. Keep non-Chinese characters as they are. Store this in a "chars" array.
+       b. Create a parallel array ("pinyins") containing Hanyu Pinyin for each corresponding Chinese character in "chars". Use null for non-Chinese characters (punctuation, spaces, Latin letters, etc.).
+       c. The "pinyins" array MUST have the exact same number of elements as the "chars" array.
+    5. Maintain original line breaks. Each original line corresponds to one object in the final 'lines' array. An empty input line should result in an object with empty 'chars' and 'pinyins' arrays and a null 'singerTag'.
+    6. Return the result ONLY as a JSON object matching this exact schema: ${JSON.stringify(schema)}
 
     Lyrics:
     ---
@@ -284,31 +317,46 @@ async function convertChineseLyrics(plainLyrics) {
 			throw new Error("Gemini JSON response did not match the expected schema structure (missing 'lines' array).");
 		}
 
+		// MODIFIED TRANSFORMATION: Process the structure with singerTag
 		const transformedLines = parsedResult.lines.map((lineData, lineIndex) => {
-			if (!lineData || typeof lineData !== 'object' || !Array.isArray(lineData.chars) || !Array.isArray(lineData.pinyins)) {
+			// Add validation for the new structure including singerTag
+			if (!lineData || typeof lineData !== 'object' || !Array.isArray(lineData.chars) || !Array.isArray(lineData.pinyins) || typeof lineData.singerTag === 'undefined') { // Check for undefined singerTag explicitly
 				console.warn(`Invalid line structure at index ${lineIndex}:`, lineData);
-				return [];
+				return { items: [], singerTag: null }; // Return structure expected by template
 			}
 
+			// Ensure singerTag is null if it's an empty string from Gemini
+			const singerTag = lineData.singerTag === "" ? null : lineData.singerTag;
+
+			// Length check and recovery remains the same for chars/pinyins
 			if (lineData.chars.length !== lineData.pinyins.length) {
 				console.warn(`Mismatched lengths for chars (${lineData.chars.length}) and pinyins (${lineData.pinyins.length}) at line index ${lineIndex}. Attempting to pad/truncate. Line data:`, lineData);
-				// Basic recovery: pad shorter array with nulls or truncate longer one
 				const maxLength = Math.max(lineData.chars.length, lineData.pinyins.length);
 				const chars = lineData.chars.concat(Array(maxLength - lineData.chars.length).fill('?')).slice(0, maxLength);
 				const pinyins = lineData.pinyins.concat(Array(maxLength - lineData.pinyins.length).fill(null)).slice(0, maxLength);
 
-				return chars.map((char, charIndex) => ({
+				const lyricItems = chars.map((char, charIndex) => ({
 					char: typeof char === 'string' ? char : '?',
 					pinyin: (pinyins[charIndex] === null || typeof pinyins[charIndex] === 'string') ? pinyins[charIndex] : null
 				}));
+				return { items: lyricItems, singerTag: singerTag };
 			}
 
-			return lineData.chars.map((char, charIndex) => ({
+			// Create the {char, pinyin} pairs for the line's items
+			const lyricItems = lineData.chars.map((char, charIndex) => ({
 				char: typeof char === 'string' ? char : '?',
 				pinyin: (lineData.pinyins[charIndex] === null || typeof lineData.pinyins[charIndex] === 'string') ? lineData.pinyins[charIndex] : null
 			}));
+
+			// Return the object structure expected by the template
+			return {
+				items: lyricItems,
+				singerTag: singerTag // Use the potentially corrected singerTag
+			};
 		});
 
+		// The final structure stored in processedLyrics.lines will be:
+		// Array<{ items: Array<{char: string, pinyin: string | null}>, singerTag: string | null }>
 		return {
 			isChinese: true,
 			lines: transformedLines
@@ -317,10 +365,10 @@ async function convertChineseLyrics(plainLyrics) {
 	} catch (error) {
 		console.error('Error converting lyrics:', error);
 		errorMessage.value = `Error converting lyrics: ${error.message}`;
-		// Fallback remains the same
+		// Fallback: Use the modified structure for plain text
 		return {
 			isChinese: false,
-			lines: plainLyrics.split('\n')
+			lines: plainLyrics ? plainLyrics.split('\n').map(line => ({ items: [], singerTag: null, originalText: line })) : []
 		};
 	} finally {
 		isLoadingConversion.value = false;
@@ -413,7 +461,8 @@ function selectFromHistory(historyItem) {
 	};
 
 	// Set the processed lyrics directly from history data
-	processedLyrics.value = historyItem.processedLyricsData; // This can be null
+	// Ensure deep copy if needed, though refs should handle reactivity okay here
+	processedLyrics.value = historyItem.processedLyricsData ? JSON.parse(JSON.stringify(historyItem.processedLyricsData)) : null;
 
 	// Clear search results and errors
 	searchResults.value = [];
@@ -425,6 +474,7 @@ function selectFromHistory(historyItem) {
 		const itemToMove = searchHistory.value.splice(index, 1)[0];
 		searchHistory.value.unshift(itemToMove); // Add to the beginning
 	}
+	// localStorage watcher will handle saving the reordered history
 }
 
 function clearHistory() {
@@ -458,7 +508,8 @@ function addToHistory(song, processedData, isInstrumental) {
 		artistName: song.artistName,
 		albumName: song.albumName,
 		duration: song.duration,
-		processedLyricsData: processedData, // Store the processed lyrics object (or null)
+		// Ensure deep copy when adding to history to prevent modification issues
+		processedLyricsData: processedData ? JSON.parse(JSON.stringify(processedData)) : null,
 		isInstrumental: isInstrumental       // Store the instrumental flag
 	};
 
@@ -486,8 +537,13 @@ onMounted(() => {
 			// Ensure loaded history conforms to the expected structure
 			const parsedHistory = JSON.parse(storedHistory);
 			if (Array.isArray(parsedHistory)) {
-				// Basic validation: check if items have an 'id'
-				searchHistory.value = parsedHistory.filter(item => item && typeof item.id !== 'undefined');
+				// Basic validation: check if items have an 'id' and structure looks okay
+				searchHistory.value = parsedHistory.filter(item =>
+					item && typeof item.id !== 'undefined' &&
+					typeof item.trackName === 'string' && // Add more checks as needed
+					typeof item.isInstrumental === 'boolean' &&
+					(item.processedLyricsData === null || typeof item.processedLyricsData === 'object')
+				);
 			} else {
 				searchHistory.value = [];
 			}
@@ -510,13 +566,13 @@ watch(searchHistory, (newHistory) => {
 	} catch (e) {
 		console.error("Failed to save search history to localStorage:", e);
 		// Handle potential storage quota errors etc.
+		// Maybe notify the user if storage fails repeatedly
 	}
 }, { deep: true });
 
 </script>
 
 <style>
-/* ... (styles remain largely the same) ... */
 .karaoke-app {
 	font-family: sans-serif;
 	max-width: 800px;
@@ -739,10 +795,6 @@ h3 {
 }
 
 .back-button {
-	/* position: absolute;
-	top: 20px;
-	right: 0; */
-	/* Changed positioning to be less intrusive */
 	display: inline-block;
 	margin-bottom: 15px;
 	background: #eee;
@@ -762,7 +814,6 @@ h3 {
 
 .lyrics-content {
 	margin-top: 15px;
-	/* Reduced top margin as space is below song info */
 	line-height: 1.8;
 	font-size: 1.25em;
 	/* Slightly larger lyrics */
@@ -771,51 +822,101 @@ h3 {
 	/* More padding */
 	border-radius: 4px;
 	box-shadow: 0 2px 4px rgba(0, 0, 0, 0.08);
+}
+
+.lyrics-plain {
 	white-space: pre-wrap;
-	/* Preserve line breaks for plain text */
-	text-align: center;
-	/* Center the lines */
+	/* Apply only to plain text */
+	text-align: left;
+	/* Align plain text left by default */
 }
 
 .lyrics-plain p {
 	margin-bottom: 0.6em;
+	text-align: left;
+	/* Ensure paragraphs are left-aligned */
+}
+
+/* Chinese Lyrics Specific Styles */
+.lyrics-chinese {
+	text-align: left;
+	/* Ensure the block of lines is left-aligned */
 }
 
 .lyrics-chinese .lyrics-line {
 	margin-bottom: 1.8em;
-	/* Increased space between Chinese lines */
+	/* Space between lines */
 	display: flex;
+	/* Use flexbox for layout */
 	flex-wrap: wrap;
+	/* Allow characters to wrap to the next line */
 	align-items: flex-start;
-	/* Align tops of pairs */
+	/* Align tag and chars to the top */
+	min-height: 2.5em;
+	/* Ensure lines have minimum height */
+	text-align: left;
+	/* Default text alignment within the line */
+	/* REMOVED padding-left */
+	/* REMOVED position: relative */
+}
+
+.singer-tag {
+	/* REMOVED position: absolute, left, top */
+	display: inline-block;
+	/* Part of the flex flow */
+	flex-shrink: 0;
+	/* Prevent the tag from shrinking */
+	text-align: right;
+	/* Align tag text right within its box */
+	padding-right: 0.5em;
+	/* Space within the tag's box */
+	margin-right: 0.5em;
+	/* Space AFTER the tag, before the first char */
+	font-weight: bold;
+	color: #888;
+	font-size: 0.75em;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	line-height: 1.2;
+	/* Approximate alignment */
+	padding-top: 0.3em;
+	/* Nudge down slightly for better baseline alignment */
+	box-sizing: border-box;
+	/* Include padding in width calculation */
+	vertical-align: top;
+	/* Align with the top of the char pairs */
 }
 
 .char-pinyin-pair {
 	display: inline-flex;
+	/* Stack pinyin over char */
 	flex-direction: column;
 	align-items: center;
-	margin: 0 0.3em 0.6em 0.3em;
-	/* Adjusted horizontal/vertical margin */
+	/* Center pinyin over char */
+	margin: 0 0.3em 0.6em 0;
+	/* Spacing around the pair */
 	min-width: 1.3em;
-	/* Ensure consistent spacing */
+	/* Consistent width for spacing */
 	text-align: center;
+	/* Center pinyin/char text */
 	vertical-align: top;
+	/* Align pair to the top of the line */
 }
 
 .pinyin {
 	font-size: 0.6em;
 	color: #555;
-	/* Darker pinyin */
 	height: 1.1em;
-	/* Reserve space */
+	/* Reserve space even if empty */
 	line-height: 1;
 	display: block;
 	font-family: inherit;
-	/* Use main font */
 	margin-bottom: 2px;
-	/* Tiny space between pinyin/char */
 	white-space: nowrap;
 	/* Prevent pinyin wrapping */
+	min-width: 1px;
+	/* Prevent collapse */
 }
 
 .char {
@@ -823,13 +924,15 @@ h3 {
 	line-height: 1.2;
 	display: block;
 	color: #111;
-	/* Darker char */
+	min-width: 1px;
+	/* Prevent collapse */
 }
 
 /* Style for instrumental/no lyrics messages */
 .lyrics-display>p>i {
 	display: block;
 	text-align: center;
+	/* Center these specific messages */
 	font-size: 1.1em;
 	color: #666;
 	margin-top: 25px;
