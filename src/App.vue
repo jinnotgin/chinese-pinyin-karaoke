@@ -235,14 +235,19 @@ const GEMINI_GUESS_SCHEMA = {
 		guessed_traditional_chinese_title: {
 			type: "STRING",
 			nullable: true,
-			description: "If the input query appears to be pinyin, an English name, or a fragment related to a known Chinese song, provide the most likely full song title in Traditional Chinese characters. Include the artist if it helps disambiguation (e.g., '月亮代表我的心 鄧麗君'). If no reasonable guess can be made, or the input is already Chinese, return null."
+			description: "If the input query appears to be pinyin, an English name, or a fragment primarily related to a Chinese song TITLE, provide the most likely full song title in Traditional Chinese characters. Return null if no reasonable song title guess can be made, or if the input seems to be only an artist."
+		},
+		guessed_traditional_chinese_artist: {
+			type: "STRING",
+			nullable: true,
+			description: "If the input query appears to be pinyin, an English name, or a fragment primarily related to a Chinese ARTIST name, provide the most likely full artist name in Traditional Chinese characters. Return null if no reasonable artist guess can be made, or if the input seems to be only a song title."
 		},
 		original_query: {
 			type: "STRING",
 			description: "The original input query, returned verbatim."
 		}
 	},
-	required: ["guessed_traditional_chinese_title", "original_query"]
+	required: ["guessed_traditional_chinese_title", "guessed_traditional_chinese_artist", "original_query"]
 };
 
 
@@ -394,24 +399,28 @@ function clearSearchQuery() {
 
 // --- API Functions (LRCLIB & Gemini) ---
 
-async function getChineseTitleGuess(query, apiKey, signal) {
-	// Same implementation as before...
+async function getChineseTitleArtistGuess(query, apiKey, signal) {
 	if (!apiKey) {
 		console.warn("Gemini API Key not provided for query guessing.");
-		return { guessedTitle: null, originalQuery: query }; // Cannot guess without key
+		// Return structure indicating no guess possible due to missing key
+		return { guessedTitle: null, guessedArtist: null, originalQuery: query, aborted: false };
 	}
 	if (signal.aborted) {
 		console.log("Query guessing aborted before start.");
-		return { guessedTitle: null, originalQuery: query, aborted: true };
+		return { guessedTitle: null, guessedArtist: null, originalQuery: query, aborted: true };
 	}
 
 	console.log("Attempting query guess with Gemini for:", query);
 	errorMessage.value = ''; // Clear previous errors
 
 	const prompt = `
-        Analyze the input query to determine if it represents a Chinese song title, artist, or related terms (like pinyin).
-        Task: If it seems like a Chinese song request (potentially in pinyin or English), guess the most likely full song title in Traditional Chinese characters. Include the artist name if commonly associated (e.g., '月亮代表我的心 鄧麗君').
-        If the input is already in Chinese characters, or if you cannot make a reasonable guess for a Chinese song title, return null for 'guessed_traditional_chinese_title'.
+        Analyze the input query to determine if it represents a Chinese song title, a Chinese artist name, or related terms (like pinyin or English equivalents).
+        Task:
+        1. If the input seems like a Chinese song request (potentially in pinyin or English), guess the most likely full song TITLE in Traditional Chinese characters and put it in 'guessed_traditional_chinese_title'. If no reasonable song title guess can be made, set 'guessed_traditional_chinese_title' to null.
+        2. If the input seems like a Chinese ARTIST name (potentially in pinyin or English), guess the most likely full artist name in Traditional Chinese characters and put it in 'guessed_traditional_chinese_artist'. If no reasonable artist name guess can be made, set 'guessed_traditional_chinese_artist' to null.
+        3. It is possible for both fields to have values (e.g., if the query implies both) or for one or both to be null.
+        4. If the input is already in Chinese characters, return null for both guess fields unless you are very confident it's a fragment that can be expanded.
+        5. Return the original query verbatim in 'original_query'.
         Strictly adhere to the JSON schema provided. Only output the JSON object.
 
         Input Query: "${query}"
@@ -421,10 +430,10 @@ async function getChineseTitleGuess(query, apiKey, signal) {
 		contents: [{ parts: [{ text: prompt }] }],
 		generationConfig: {
 			response_mime_type: "application/json",
-			response_schema: GEMINI_GUESS_SCHEMA,
-			temperature: 0.1
+			response_schema: GEMINI_GUESS_SCHEMA, // Using the updated schema
+			temperature: 0.2 // Slightly increased flexibility
 		},
-		safetySettings: [
+		safetySettings: [ // Keep safety settings relaxed for general queries
 			{ category: "HARM_CATEGORY_HARASSMENT", threshold: "BLOCK_NONE" },
 			{ category: "HARM_CATEGORY_HATE_SPEECH", threshold: "BLOCK_NONE" },
 			{ category: "HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold: "BLOCK_NONE" },
@@ -469,22 +478,28 @@ async function getChineseTitleGuess(query, apiKey, signal) {
 		if (cleanedJsonText.endsWith('```')) cleanedJsonText = cleanedJsonText.substring(0, cleanedJsonText.length - 3).trimEnd();
 		const result = JSON.parse(cleanedJsonText);
 
-		if (result && typeof result.original_query === 'string') {
+		// Validate the structure according to the *new* schema
+		if (result && typeof result.original_query === 'string' &&
+			(result.guessed_traditional_chinese_title === null || typeof result.guessed_traditional_chinese_title === 'string') &&
+			(result.guessed_traditional_chinese_artist === null || typeof result.guessed_traditional_chinese_artist === 'string')) {
 			const guessedTitle = result.guessed_traditional_chinese_title || null;
-			console.log("Gemini guess result:", guessedTitle ? `Guessed: "${guessedTitle}"` : "No guess made.");
-			return { guessedTitle: guessedTitle, originalQuery: result.original_query };
+			const guessedArtist = result.guessed_traditional_chinese_artist || null;
+
+			console.log("Gemini guess result:", { guessedTitle, guessedArtist });
+			return { guessedTitle, guessedArtist, originalQuery: result.original_query, aborted: false };
 		} else {
-			throw new Error("Parsed JSON from guess API missing required fields.");
+			throw new Error("Parsed JSON from guess API missing required fields or has incorrect types.");
 		}
 
 	} catch (error) {
 		if (error.name === 'AbortError') {
 			console.log('Gemini guess fetch aborted.');
-			return { guessedTitle: null, originalQuery: query, aborted: true };
+			return { guessedTitle: null, guessedArtist: null, originalQuery: query, aborted: true };
 		} else {
 			console.error('Error getting Gemini query guess:', error);
 			errorMessage.value = `Failed to get query guess: ${error.message}`;
-			return { guessedTitle: null, originalQuery: query }; // Return original on error
+			// Return original query on error, no guess made
+			return { guessedTitle: null, guessedArtist: null, originalQuery: query, aborted: false };
 		}
 	}
 }
@@ -869,13 +884,14 @@ async function handleSearch() {
 	selectedSong.value = null;
 	processedLyrics.value = null;
 	originalSearchQuery.value = '';
-	guessedSearchQuery.value = '';
+	guessedSearchQuery.value = ''; // Reset guessed query display text
 
 	const controller = new AbortController();
 	currentAbortController.value = controller;
 	const signal = controller.signal;
 
-	let queryForLRCLib = currentQuery;
+	let queryForLRCLib = currentQuery; // Default to user input
+	let finalGuessedDisplayQuery = null; // For user feedback message
 
 	try {
 		isLoadingGuess.value = true; // Assume guess might happen initially
@@ -885,33 +901,62 @@ async function handleSearch() {
 			isLoadingGuess.value = false; // No guessing for Chinese input
 			console.log("Query contains Chinese characters. Converting to Traditional for search.");
 			try {
-				await initializeOpenCC('cn2t');
-				if (openccS2TConverter) { queryForLRCLib = await openccS2TConverter(currentQuery); }
-				else { queryForLRCLib = currentQuery; }
-			} catch (err) { queryForLRCLib = currentQuery; }
+				await initializeOpenCC('cn2t'); // Ensure CN->T converter is ready
+				if (openccS2TConverter) {
+					queryForLRCLib = await openccS2TConverter(currentQuery);
+					console.log("Converted Chinese query to Traditional:", queryForLRCLib);
+				} else {
+					console.warn("CN->T converter not available, searching with original Chinese query.");
+					queryForLRCLib = currentQuery;
+				}
+			} catch (err) {
+				console.error("Error during CN->T conversion:", err);
+				queryForLRCLib = currentQuery; // Fallback to original
+			}
 		} else if (geminiApiKey.value) {
-			// Guess happens here
-			const guessResult = await getChineseTitleGuess(currentQuery, geminiApiKey.value, signal);
+			// Try guessing for non-Chinese input if API key is present
+			const guessResult = await getChineseTitleArtistGuess(currentQuery, geminiApiKey.value, signal);
 			isLoadingGuess.value = false; // Guess finished or aborted
 
-			if (signal.aborted || guessResult.aborted) throw new DOMException('Search aborted during query guess', 'AbortError');
+			if (signal.aborted || guessResult.aborted) {
+				throw new DOMException('Search aborted during query guess', 'AbortError');
+			}
 
-			if (guessResult.guessedTitle) {
-				try {
-					await initializeOpenCC('cn2t');
-					queryForLRCLib = openccS2TConverter ? await openccS2TConverter(guessResult.guessedTitle) : guessResult.guessedTitle;
-				} catch (err) { queryForLRCLib = guessResult.guessedTitle; }
-				originalSearchQuery.value = guessResult.originalQuery;
-				guessedSearchQuery.value = queryForLRCLib;
+			const { guessedTitle, guessedArtist, originalQuery } = guessResult;
+
+			// Combine guesses for search query and display query
+			let combinedGuess = '';
+			if (guessedTitle) {
+				combinedGuess = guessedTitle; // Use only title
+			} else if (guessedArtist) {
+				combinedGuess = guessedArtist; // Use only artist
+			}
+
+			if (combinedGuess) {
+				// Store the combined guess (already in Traditional) for display
+				finalGuessedDisplayQuery = combinedGuess;
+
+				// Use the combined guess for the LRCLib search
+				queryForLRCLib = combinedGuess;
+
+				// Store the original query for the "search instead" link
+				originalSearchQuery.value = originalQuery;
+				guessedSearchQuery.value = finalGuessedDisplayQuery; // Update the reactive var for UI
+
 				console.log(`Using guessed query for search: "${queryForLRCLib}" (Original: "${originalSearchQuery.value}")`);
 			} else {
-				console.log("No guess made. Searching with original non-Chinese query.");
-				queryForLRCLib = currentQuery;
+				console.log("No guess made by Gemini. Searching with original non-Chinese query.");
+				queryForLRCLib = currentQuery; // Use the original query if no guess was made
+				originalSearchQuery.value = ''; // Ensure these are cleared if no guess is used
+				guessedSearchQuery.value = '';
 			}
 		} else {
-			isLoadingGuess.value = false; // No guessing without API key
-			console.log("No Chinese characters, no API key. Searching directly.");
+			// No Chinese characters, no API key for guessing
+			isLoadingGuess.value = false;
+			console.log("No Chinese characters, no API key. Searching directly with original query.");
 			queryForLRCLib = currentQuery;
+			originalSearchQuery.value = ''; // Ensure these are cleared
+			guessedSearchQuery.value = '';
 		}
 
 		// Store the query that will actually be used for the search and URL
@@ -920,9 +965,10 @@ async function handleSearch() {
 		// Update URL *before* async search starts
 		const url = new URL(window.location);
 		url.searchParams.delete('song');
-		url.searchParams.set('q', queryForLRCLib);
+		url.searchParams.set('q', queryForLRCLib); // Use the final query for URL
 		history.pushState({ query: queryForLRCLib }, '', url);
 
+		// Initiate the search with the determined query
 		if (!signal.aborted) {
 			await searchSongs(queryForLRCLib); // This will set isLoadingSearch
 		} else {
@@ -936,8 +982,9 @@ async function handleSearch() {
 			console.error("Error during handleSearch logic:", error);
 			errorMessage.value = `Search preparation error: ${error.message}`;
 		}
+		// Ensure loading flags are reset on error or abort
 		isLoadingGuess.value = false;
-		isLoadingSearch.value = false; // Ensure search loading is off on error exit
+		isLoadingSearch.value = false;
 	} finally {
 		// Controller cleanup handled by abortCurrentOperation or if it completes normally
 		// and belongs to this specific operation instance.
@@ -2728,7 +2775,7 @@ button.history-remove-button:hover:not(:disabled) {
 
 /* Mobile specific adjustments for search section (overrides desktop row layout) */
 @media (max-width: 767px) {
-	.search-section {
+	s .search-section {
 		flex-direction: column;
 		/* Stack vertically */
 		gap: 10px;
