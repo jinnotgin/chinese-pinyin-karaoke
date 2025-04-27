@@ -985,10 +985,6 @@ async function selectSong(songResult, isInitialLoad = false) {
 	abortCurrentOperation('New song selected or loaded');
 
 	// --- Reset State (Partial) ---
-	originalSearchQuery.value = '';
-	guessedSearchQuery.value = '';
-	noResultsFoundMessage.value = '';
-	searchResults.value = [];
 	errorMessage.value = ''; // Clear previous errors first
 
 	// --- Set Selected Song ---
