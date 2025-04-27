@@ -136,7 +136,7 @@ const errorMessage = ref('');
 
 // --- Constants ---
 const LRCLIB_BASE_URL = 'https://lrclib.net';
-const GEMINI_API_URL_STREAMING = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash-latest:streamGenerateContent'; // Updated to recommended flash model
+const GEMINI_API_URL_STREAMING = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:streamGenerateContent'; // Updated to recommended flash model
 const CHINESE_REGEX = /[\u4E00-\u9FFF\u3400-\u4DBF]/;
 const MAX_HISTORY = 50;
 const API_INPUT_CHUNK_SIZE = 20; // Number of lines to send per API call
@@ -211,8 +211,6 @@ function transformRawLineData(lineData, originalLineText = "??") {
 		return { items: [], singerTag: null, originalText: `[Invalid API Data] ${originalLineText}` };
 	}
 
-	console.log(lineData)
-
 	const singerTag = lineData.singerTag === "" || lineData.singerTag === undefined ? null : lineData.singerTag;
 
 	// Ensure arrays have matching lengths, padding if necessary (shouldn't happen with schema enforcement)
@@ -269,16 +267,13 @@ async function streamProcessLyricsChunk(lyricsChunkText, apiKey, schema, onLines
     4. Process Lyric Content:
        a. Create 'chars' array: For each character in the lyric content:
           - If it's a Chinese character, rewrite it as Simplified Chinese.
-          - If it's a non-Chinese character (like English letter, punctuation, number, symbol, emoji), keep it as is. Preserve original case for non-Chinese.
-          - Each element MUST be a single character string. Handle multi-byte characters correctly.
+          - If it's a non-Chinese character (letter, number, punctuation, symbol, emoji), use null.
        b. Create 'pinyins' array: Create a parallel array to 'chars'. For each corresponding character in the 'chars' array:
           - If it's a Chinese character, provide its Hanyu Pinyin with tone marks (e.g., "mā", "mǎ", "ma").
           - If it's a non-Chinese character (letter, number, punctuation, symbol, emoji), use null.
           - This array MUST have the exact same length as the 'chars' array.
     5. Line Structure: Maintain the original line structure FROM THE INPUT CHUNK. Each input line corresponds to one object in the output 'lines' array. An empty input line should result in an object with singerTag: null, chars: [], pinyins: []. Preserve whitespace characters within lines if they are part of the lyrics (excluding leading/trailing whitespace unless meaningful).
     6. Strict JSON Output: Respond ONLY with the JSON object conforming to the provided schema. Do not include explanations, markdown formatting (like \`\`\`json), or any text outside the JSON structure. Ensure the final output is a single, valid JSON object containing the 'lines' array for this chunk.
-
-    Schema: ${JSON.stringify(schema)}
 
     Lyrics Chunk:
     ---
@@ -291,13 +286,13 @@ async function streamProcessLyricsChunk(lyricsChunkText, apiKey, schema, onLines
 			contents: [{ parts: [{ text: prompt }] }],
 			generationConfig: {
 				response_mime_type: "application/json",
-				// response_schema: schema, // Keep schema in prompt, not strict config for more flexibility if needed
+				response_schema: schema,
 			},
 			safetySettings: [ // Example: Relax safety slightly if needed, adjust carefully
-				{ category: "HARM_CATEGORY_HARASSMENT", threshold: "BLOCK_MEDIUM_AND_ABOVE" },
-				{ category: "HARM_CATEGORY_HATE_SPEECH", threshold: "BLOCK_MEDIUM_AND_ABOVE" },
-				{ category: "HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold: "BLOCK_MEDIUM_AND_ABOVE" },
-				{ category: "HARM_CATEGORY_DANGEROUS_CONTENT", threshold: "BLOCK_MEDIUM_AND_ABOVE" },
+				{ category: "HARM_CATEGORY_HARASSMENT", threshold: "BLOCK_NONE" },
+				{ category: "HARM_CATEGORY_HATE_SPEECH", threshold: "BLOCK_NONE" },
+				{ category: "HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold: "BLOCK_NONE" },
+				{ category: "HARM_CATEGORY_DANGEROUS_CONTENT", threshold: "BLOCK_NONE" },
 			]
 		};
 		const requestUrl = `${GEMINI_API_URL_STREAMING}?key=${apiKey}&alt=sse`;
@@ -1293,8 +1288,6 @@ h3 {
 	/* Align tag and chars to the top */
 	text-align: left;
 	/* Default text alignment within the line */
-	padding-bottom: 0.5em;
-	/* Space for border */
 	min-height: 2.5em;
 	/* Ensure empty lines still have height and border */
 }
