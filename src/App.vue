@@ -76,7 +76,7 @@
 			</div>
 			<h2>{{ selectedSong.trackName }}</h2>
 			<h3>{{ selectedSong.artistName }}</h3>
-			<p><em>{{ selectedSong.albumName }} ({{ formatDuration(selectedSong.duration) }})</em></p>
+			<span><em>{{ selectedSong.albumName }} ({{ formatDuration(selectedSong.duration) }})</em></span>
 
 			<!-- Display logic -->
 			<div v-if="processedLyrics && processedLyrics.lines && processedLyrics.lines.length > 0" class="lyrics-content">
@@ -2412,7 +2412,7 @@ button.history-remove-button:hover:not(:disabled) {
 
 .lyrics-display h2,
 .lyrics-display h3,
-.lyrics-display p em {
+.lyrics-display span em {
 	text-align: left;
 	margin-right: 0;
 	margin-left: 0;
@@ -2434,11 +2434,10 @@ button.history-remove-button:hover:not(:disabled) {
 	font-size: var(--font-size-large);
 }
 
-.lyrics-display p em {
+.lyrics-display span em {
 	color: var(--text-light);
 	font-size: var(--font-size-small);
 	display: block;
-	margin-bottom: 15px;
 }
 
 .back-button,
