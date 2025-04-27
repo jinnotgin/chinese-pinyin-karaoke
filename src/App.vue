@@ -139,8 +139,9 @@
 		</div>
 
 
-		<!-- Status Message Area (for OTHER messages) -->
-		<div class="status-messages">
+		<!-- Status Message Area (Conditional Rendering at Bottom) -->
+		<div v-if="isLoadingSearch || isLoadingLyrics || isLoadingConversion || errorMessage"
+			class="status-messages status-messages-bottom">
 			<!-- Loading messages (excluding guess loading which is moved up) -->
 			<div v-if="isLoadingSearch && !isLoadingGuess" class="loading">Searching LRCLIB...</div>
 			<div v-if="isLoadingLyrics" class="loading">Loading lyrics...</div>
@@ -150,6 +151,20 @@
 			<!-- General Error Message (excluding 'no results') -->
 			<div v-if="errorMessage" class="error">{{ errorMessage }}</div>
 		</div>
+
+		<!-- Back to Results Button Area (Conditional Rendering) -->
+		<div v-if="selectedSong && !isLoadingSearch && !isLoadingLyrics && !isLoadingConversion"
+			class="back-to-results-area">
+			<button @click="goBackToSearch" class="back-to-results-button">
+				← Back to Results / History
+			</button>
+		</div>
+
+		<!-- Footer -->
+		<footer class="app-footer">
+			<p>Created by <a href="https://linjin.me" target="_blank">Jin</a>, 2025, using Gemini 2.5 Pro Preview 03-25.</p> 
+			<p>Powered by: LRCLIB API, Google Gemini Flash, OpenCC-JS, tiny-pinyin.</p>
+		</footer>
 
 	</div> <!-- End .karaoke-app -->
 </template>
@@ -571,7 +586,6 @@ async function searchSongs(queryToSearch) {
 
 
 async function getLyrics(songId, signal) {
-	// ... (same as original, uses signal)
 	errorMessage.value = '';
 	try {
 		const url = `${LRCLIB_BASE_URL}/api/get/${songId}`;
@@ -599,7 +613,6 @@ async function getLyrics(songId, signal) {
 }
 
 // --- Gemini Streaming / Fallback Conversion ---
-// transformRawLineData remains the same
 function transformRawLineData(lineData, originalLineText = "??") {
 	if (!lineData || typeof lineData !== 'object' || !Array.isArray(lineData.chars) || !Array.isArray(lineData.pinyins) || typeof lineData.singerTag === 'undefined') {
 		console.warn(`Invalid line structure received from API:`, lineData, `Original line approx: "${originalLineText}"`);
@@ -637,7 +650,6 @@ function transformRawLineData(lineData, originalLineText = "??") {
 }
 
 
-// streamProcessLyricsChunk remains mostly the same, uses GEMINI_LYRICS_SCHEMA and transformRawLineData
 async function streamProcessLyricsChunk(lyricsChunkText, apiKey, schema, abortSignal, onLinesReceived, onError, onComplete) {
 	if (!lyricsChunkText || !lyricsChunkText.trim()) {
 		// console.log("Skipping empty lyrics chunk for streaming.");
@@ -1592,7 +1604,7 @@ function goBackToSearch() {
 	processedLyrics.value = null;
 	errorMessage.value = '';
 	noResultsFoundMessage.value = ''; // Clear no results message too
-	// searchResults.value = []; // --- FIX 2: DO NOT CLEAR searchResults ---
+	// searchResults.value = []; // --- FIX 2: DO NOT CLEAR searchResults --- (Ensure this line is commented out or removed)
 	originalSearchQuery.value = ''; // Clear guess info
 	guessedSearchQuery.value = '';  // Clear guess info
 	// Ensure all loading states are reset
@@ -1964,8 +1976,7 @@ watch([isLoadingConversion, errorMessage, processedLyrics], ([loading, errorMsg,
 	/* 20px */
 	--font-size-xxl: 1.5rem;
 	/* 24px */
-	--status-message-min-height: 48px;
-	/* Min height for status area */
+	/* --status-message-min-height: 48px; /* REMOVED min-height variable */
 }
 
 html {
@@ -2008,6 +2019,8 @@ body {
 	/* Use flexbox for layout */
 	flex-direction: column;
 	/* Stack children vertically */
+	padding-bottom: 40px;
+	/* Add padding at the bottom to prevent footer overlap */
 }
 
 h1,
@@ -2197,36 +2210,31 @@ h3 {
 
 
 /* Status Message Area (MOVED & ADJUSTED) */
+/* General container for both top (no-results) and bottom messages */
 .status-messages {
-	/* Now used for BOTH no-results and bottom status */
 	padding: 5px 0;
-	/* Add a little vertical padding */
 	display: flex;
 	flex-direction: column;
-	/* Stack messages vertically if multiple appear */
 	gap: 5px;
-	/* Add gap between multiple messages */
 	align-items: stretch;
-	/* Stretch children to full width */
 	justify-content: center;
-	/* Center content if only one message */
 	width: 100%;
 }
 
 /* Specific style for the bottom status area */
-.status-messages:not(.no-results-message) {
-	min-height: var(--status-message-min-height);
-	/* Reserve space ONLY for bottom area */
-	margin-top: auto;
-	/* Pushes this element to the bottom */
-	margin-bottom: 0;
-	/* Removed bottom margin */
+/* Now identified by class AND v-if presence */
+.status-messages-bottom {
+	/* min-height: var(--status-message-min-height); /* REMOVED min-height */
+	padding: 10px 0;
+	/* Add some padding when visible */
+	margin-top: 15px;
+	/* Add margin above when visible */
+	/* margin-top: auto; /* REMOVED - Let it flow naturally */
 }
 
-/* Specific style for the no-results area */
+/* Style for the no-results message container (uses .status-messages base) */
 .no-results-message {
 	margin: 10px 0 15px 0;
-	/* Add margin like guess feedback */
 	padding: 0;
 	/* Reset padding if reusing */
 }
@@ -2242,22 +2250,18 @@ h3 {
 .error {
 	text-align: center;
 	padding: 10px 15px;
-	/* Adjust padding */
 	border-radius: 4px;
 	margin: 0;
-	/* Remove margin, handled by parent */
+	/* Remove margin, handled by parent gap/padding */
 	font-size: var(--font-size-base);
 	width: 100%;
-	/* Take full width of container */
 	box-sizing: border-box;
-	/* Include padding in width */
 }
 
 .loading {
 	color: var(--text-muted);
 	background-color: var(--loading-bg);
 	border: 1px solid #d6e4f0;
-	/* Subtle border for loading */
 }
 
 .error {
@@ -2265,8 +2269,8 @@ h3 {
 	background-color: var(--error-bg);
 	border: 1px solid var(--error-border);
 	white-space: pre-wrap;
-	/* Preserve line breaks */
 }
+
 
 /* Search Results / History */
 .search-results,
@@ -2388,14 +2392,11 @@ button.history-remove-button:hover:not(:disabled) {
 /* Lyrics Display */
 .lyrics-display {
 	margin-bottom: 20px;
-	/* Space before status */
+	/* Space before status or back button */
 	border-top: 1px solid var(--light-gray);
 	padding-top: 15px;
-	/* Reduced padding */
 	position: relative;
-	/* Needed for potential absolute positioning inside */
 	flex-grow: 1;
-	/* Allow lyrics display to take up space */
 	display: flex;
 	flex-direction: column;
 }
@@ -2522,7 +2523,7 @@ button.history-remove-button:hover:not(:disabled) {
 	flex-wrap: wrap;
 	/* Allow items (tag, char-pairs) to wrap */
 	align-items: flex-start;
-	/* Align tag and char-pairs to top */
+	/* Align items to the top of the line */
 	text-align: left;
 	/* Optional: Add subtle separator */
 	border-bottom: 2px dotted var(--light-gray);
@@ -2568,10 +2569,11 @@ button.history-remove-button:hover:not(:disabled) {
 	/* Stack pinyin above char */
 	align-items: center;
 	/* Center pinyin/char horizontally */
-	margin: 0 0.1em 0.8em 0;
-	/* Adjust margins: top right bottom left - more bottom */
-	min-width: 1.8em;
-	/* Ensure minimum width for readability */
+	margin: 0 0.15em 0.8em 0.15em;
+	/* Adjusted horizontal margin slightly */
+	min-width: 1.7em;
+	width: auto;
+	/* Allow width to adjust to content */
 	text-align: center;
 	vertical-align: top;
 	/* Align pairs to the top of the flex line */
@@ -2586,9 +2588,18 @@ button.history-remove-button:hover:not(:disabled) {
 	position: absolute;
 	/* Position above char */
 	top: 0;
-	left: 0;
-	right: 0;
-	text-align: center;
+	left: 50%;
+	/* Center pinyin relative to the pair's width */
+	transform: translateX(-50%);
+	/* Complete the centering */
+	width: max-content;
+	/* Allow pinyin width to fit its content */
+	max-width: 150%;
+	/* Prevent excessively wide pinyin from overlapping too much, adjust as needed */
+	padding: 0 3px;
+	/* Add slight horizontal padding */
+	box-sizing: border-box;
+	/* Include padding in width */
 	font-size: 0.7em;
 	/* Pinyin size relative to char */
 	color: var(--text-muted);
@@ -2600,12 +2611,10 @@ button.history-remove-button:hover:not(:disabled) {
 	white-space: nowrap;
 	overflow: hidden;
 	text-overflow: clip;
-	/* Clip pinyin that's too long */
+	/* Still clip if it exceeds max-width */
 	font-family: inherit;
 	/* Use main font */
 	min-width: 1px;
-	padding: 0 1px;
-	/* Prevent clipping at edges */
 	user-select: none;
 	/* Optional: Prevent selecting pinyin easily */
 }
@@ -2623,7 +2632,10 @@ button.history-remove-button:hover:not(:disabled) {
 	display: block;
 	color: #111;
 	/* Darker character color */
-	min-width: 1px;
+	min-width: 1em;
+	/* Ensure character itself has some minimum space */
+	text-align: center;
+	/* Ensure character is centered */
 	/* Specify Chinese fonts first */
 	font-family: 'Noto Sans SC', 'Microsoft YaHei', system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
 }
@@ -2649,6 +2661,61 @@ button.history-remove-button:hover:not(:disabled) {
 	align-items: center;
 	justify-content: center;
 }
+
+/* --- NEW Styles for Back Button and Footer --- */
+
+.back-to-results-area {
+	padding: 15px 0 5px 0;
+	/* Padding around the button */
+	text-align: center;
+	/* Center the button */
+	margin-top: auto;
+	/* Push towards bottom if lyrics content is short */
+	border-top: 1px solid var(--light-gray);
+	/* Optional separator */
+}
+
+.back-to-results-button {
+	background: var(--light-gray);
+	border: 1px solid var(--medium-gray);
+	padding: 10px 20px;
+	/* Make it a bit larger */
+	border-radius: 4px;
+	cursor: pointer;
+	font-size: var(--font-size-base);
+	/* Base font size */
+	color: var(--text-color);
+	transition: background-color 0.2s, border-color 0.2s;
+}
+
+.back-to-results-button:hover:not(:disabled) {
+	background: #ddd;
+	border-color: #bbb;
+}
+
+.back-to-results-button:disabled {
+	background: #f0f0f0;
+	border-color: #ddd;
+	color: var(--dark-gray);
+	cursor: not-allowed;
+}
+
+.app-footer {
+	text-align: center;
+	padding: 10px 15px;
+	/* Padding for the footer */
+	margin-top: 20px;
+	/* Space above the footer */
+	font-size: var(--font-size-smaller);
+	/* Smaller text */
+	color: var(--text-light);
+	/* Lighter text color */
+	border-top: 1px solid var(--light-gray);
+	/* Separator line */
+	width: 100%;
+	/* Ensure it spans width */
+}
+
 
 /* --- Media Queries for Responsiveness --- */
 
@@ -2750,19 +2817,19 @@ button.history-remove-button:hover:not(:disabled) {
 		/* Adjust pinyin size relative to larger char */
 	}
 
+	/* Status messages on desktop */
 	.status-messages {
-		/* Style applies to both bottom status and no-results */
 		flex-direction: row;
-		/* Side-by-side messages on larger screens */
 		gap: 10px;
-		/* Increase gap */
 		align-items: center;
-		/* Align items vertically */
 	}
 
-	.status-messages:not(.no-results-message) {
+	.status-messages-bottom {
 		justify-content: flex-start;
 		/* Align bottom status left */
+		margin-top: 20px;
+		/* Adjust margin */
+		padding: 10px 0;
 	}
 
 	.no-results-message {
@@ -2776,6 +2843,11 @@ button.history-remove-button:hover:not(:disabled) {
 		/* Allow messages to size naturally */
 		flex-grow: 1;
 		/* Allow messages to share space */
+	}
+
+	.back-to-results-area {
+		text-align: right;
+		/* Align button right on desktop */
 	}
 }
 
@@ -2809,7 +2881,8 @@ button.history-remove-button:hover:not(:disabled) {
 	.char-pinyin-pair {
 		min-width: 1.7em;
 		/* Slightly reduce min-width */
-		margin-bottom: 0.6em;
+		/* Reverted change based on testing, keep auto */
+		margin: 0 0.1em 0.6em 0.1em;
 		/* Adjust spacing */
 		padding-top: 1.3em;
 		/* Adjust pinyin space */
@@ -2845,6 +2918,17 @@ button.history-remove-button:hover:not(:disabled) {
 	.search-guess-feedback {
 		font-size: var(--font-size-smaller);
 		/* Smaller text on tiny screens */
+	}
+
+	.back-to-results-button {
+		font-size: 0.9rem;
+		/* Smaller button text on small screens */
+		padding: 8px 15px;
+	}
+
+	.app-footer {
+		font-size: 0.65rem;
+		/* Even smaller footer text */
 	}
 }
 </style>
