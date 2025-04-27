@@ -268,7 +268,7 @@ async function streamProcessLyricsChunk(lyricsChunkText, apiKey, schema, onLines
     3. No Tag: If no starting tag is found, set 'singerTag' to null. The entire line is the lyric content.
     4. Process Lyric Content:
        a. Create 'chars' array: For each character in the lyric content:
-          - If it's a Chinese character, rewrite it as Simplified Chinese.
+          - If it's a Chinese character, rewrite it as Simplified Chinese. (e.g. 龍 -> 龙, 車 -> 车)
           - If it's a non-Chinese character (letter, number, punctuation, symbol, emoji), use null.
        b. Create 'pinyins' array: Create a parallel array to 'chars'. For each corresponding character in the 'chars' array:
           - If it's a Chinese character, provide its Hanyu Pinyin with tone marks (e.g., "mā", "mǎ", "ma").
