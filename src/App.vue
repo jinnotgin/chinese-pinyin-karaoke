@@ -25,7 +25,7 @@
 			<!-- ADDED: Wrapper for input and clear button -->
 			<div class="search-input-wrapper">
 				<input type="text" v-model="searchQuery" @keyup.enter="handleUserTriggerSearch"
-					placeholder="Search song (e.g., 月亮代表我的心, yue liang dai biao wo de xin, Teresa Teng)" ref="searchInput" />
+					placeholder="Search song (e.g. 七里香, qi li xiang, Jay Chou)" ref="searchInput" />
 				<!-- ADDED: Clear Button -->
 				<button v-if="searchQuery" @click="clearSearchQuery" class="clear-search-button" title="Clear search"
 					type="button">✕</button>
