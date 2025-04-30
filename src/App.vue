@@ -185,8 +185,8 @@
 
 		<!-- Footer -->
 		<footer class="app-footer">
-			<p>Created by <a href="https://linjin.me" target="_blank">Jin</a>, 2025, using Gemini 2.5 Pro Preview 03-25.</p>
-			<p>Powered by: LRCLIB API, Gemini Flash 2.0, OpenCC-JS, tiny-pinyin.</p>
+			<p>Created by <a href="https://linjin.me" target="_blank">Jin</a>, 2025, using <a href="https://blog.google/technology/google-deepmind/gemini-model-thinking-updates-march-2025/" target="_blank">Gemini 2.5 Pro</a>.</p>
+			<p>Powered by: <a href="https://github.com/tranxuanthang/lrclib" target="_blank">LRCLIB</a>, <a href="https://blog.google/technology/google-deepmind/google-gemini-ai-update-december-2024/" target="_blank">Gemini 2.0 Flash</a>, <a href="https://github.com/nk2028/opencc-js/tree/main" target="_blank">OpenCC-JS</a> and <a href="https://github.com/creeperyang/pinyin" target="_blank">tiny-pinyin</a>.</p>
 		</footer>
 
 	</div> <!-- End .karaoke-app -->
