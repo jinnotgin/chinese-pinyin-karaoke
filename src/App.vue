@@ -2209,7 +2209,7 @@ button.history-remove-button:hover:not(:disabled) {
 	/* For positioning pinyin */
 	padding-top: 1em;
 	/* Space for pinyin */
-	min-width: 1.5em;
+	min-width: 1.75em;
 }
 
 .pinyin {
