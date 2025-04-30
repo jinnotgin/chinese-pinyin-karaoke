@@ -101,6 +101,7 @@
 							<span class="pinyin">{{ item.pinyin || ' ' }}</span>
 							<span class="char">{{ item.char }}</span>
 						</span>
+						<!-- Handle completely empty lines correctly -->
 						<span v-if="!line.singerTag && line.items.length === 0 && line.originalText === ''"
 							class="char-pinyin-pair">
 							<span class="pinyin"> </span>
@@ -161,15 +162,18 @@
 				Enhancing Pinyin... {{ enrichmentProgress }}
 			</div>
 			<!-- General Error Message (excluding 'no results') -->
-			<div v-if="errorMessage && !isLoadingEnrichment" class="error">{{ errorMessage }}</div>
-			<!-- Hide general error during enrichment if desired -->
-			<div v-if="errorMessage && isLoadingEnrichment" class="loading"> <!-- Show enrichment errors as loading style -->
-				Enhancing Pinyin... {{ enrichmentProgress }} (Error: {{ errorMessage }})
+			<!-- Hide general error during enrichment if desired, but show enrichment specific errors -->
+			<div v-if="errorMessage && !isLoadingEnrichment && !errorMessage.startsWith('Pinyin enhancement error:')"
+				class="error">{{ errorMessage }}</div>
+			<!-- Show enrichment errors distinctly -->
+			<div v-if="errorMessage && (isLoadingEnrichment || errorMessage.startsWith('Pinyin enhancement error:'))"
+				class="error"> <!-- Use error style -->
+				{{ errorMessage }}
 			</div>
 		</div>
 
 		<!-- Bottom Buttons Area -->
-		<div v-if="selectedSong && !isLoadingSearch && !isLoadingLyrics && !isLoadingConversion && !isLoadingEnrichment"
+		<div v-if="selectedSong && !isLoadingSearch"
 			class="bottom-buttons-area">
 			<button @click="goBackToSearch" class="back-button">
 				← Back
@@ -211,9 +215,9 @@ const isLoadingSearch = ref(false);
 const isLoadingLyrics = ref(false);
 const isLoadingConversion = ref(false); // Local conversion or Gemini fallback
 const isLoadingGuess = ref(false);
-const isLoadingEnrichment = ref(false); // *** NEW: For Gemini Pinyin enhancement ***
+const isLoadingEnrichment = ref(false); // For Gemini Pinyin enhancement
 const conversionProgress = ref('');
-const enrichmentProgress = ref(''); // *** NEW: Progress for enhancement ***
+const enrichmentProgress = ref(''); // Progress for enhancement
 const errorMessage = ref('');
 
 // --- Abort Controller ---
@@ -221,13 +225,14 @@ const currentAbortController = ref(null);
 
 // --- Constants ---
 const LRCLIB_BASE_URL = 'https://lrclib.net';
-const GEMINI_API_URL_STREAMING = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:streamGenerateContent';  // DO NOT CHANGE MODEL/VERSION
-const GEMINI_API_URL_NON_STREAMING = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent';  // DO NOT CHANGE MODEL/VERSION
+const GEMINI_LITE_API_URL_STREAMING = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash-lite:streamGenerateContent';
+const GEMINI_API_URL_STREAMING = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:streamGenerateContent';
+const GEMINI_API_URL_NON_STREAMING = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent';
 const CHINESE_REGEX = /[\u4E00-\u9FFF\u3400-\u4DBF]/;
 const SINGER_TAG_REGEX = /^(\[[^\]]+?\]:?\s*)/;
 const MAX_HISTORY = 20;
 const API_INPUT_CHUNK_SIZE = 20;
-const ENRICHMENT_CHUNK_SIZE = 25; // Can be slightly larger for just Pinyin
+const ENRICHMENT_CHUNK_SIZE = 20;
 
 // --- Local Conversion ---
 let openccConverter = null;
@@ -235,32 +240,96 @@ let openccS2TConverter = null;
 
 // --- Gemini Schemas ---
 // For Lyrics Processing (Fallback)
-const GEMINI_LYRICS_SCHEMA = { type: "OBJECT", properties: { lines: { type: "ARRAY", description: "An array where each element represents a line from the original lyrics chunk.", items: { type: "OBJECT", description: "Represents a single line with its singer tag (if any), characters, and corresponding pinyin.", properties: { singerTag: { type: "STRING", nullable: true, description: "The identified singer/speaker tag (e.g., '[MALE]', '[DUET]', '[John]:') found EXACTLY at the beginning of the line, including brackets and any trailing colon. Should be null if no such tag is detected at the very start." }, chars: { type: "ARRAY", description: "An array of single characters (Simplified Chinese or original non-Chinese) for the *lyric portion* of the line (excluding the singer tag). Preserve original case for non-Chinese. Each element must be a single character string.", items: { type: "STRING" } }, pinyins: { type: "ARRAY", description: "An array of Hanyu Pinyin strings (without tone marks) corresponding to the characters in the 'chars' array. Use null for non-Chinese characters or punctuation/symbols. This array MUST have the same length as the 'chars' array.", items: { type: "STRING", nullable: true } } }, required: ["singerTag", "chars", "pinyins"] } } }, required: ["lines"] };
-
-// For Query Guessing
-const GEMINI_GUESS_SCHEMA = { type: "OBJECT", properties: { guessed_traditional_chinese_title: { type: "STRING", nullable: true, description: "If the input query appears to be pinyin, an English name, or a fragment primarily related to a Chinese song TITLE, provide the most likely full song title in Traditional Chinese characters. Return null if no reasonable song title guess can be made, or if the input seems to be only an artist." }, guessed_traditional_chinese_artist: { type: "STRING", nullable: true, description: "If the input query appears to be pinyin, an English name, or a fragment primarily related to a Chinese ARTIST name, provide the most likely full artist name in Traditional Chinese characters. Return null if no reasonable artist guess can be made, or if the input seems to be only a song title." }, original_query: { type: "STRING", description: "The original input query, returned verbatim." } }, required: ["guessed_traditional_chinese_title", "guessed_traditional_chinese_artist", "original_query"] };
-
-// *** NEW: Schema for Pinyin Enrichment ***
-const GEMINI_PINYIN_SCHEMA = {
+const GEMINI_LYRICS_SCHEMA = {
 	type: "OBJECT",
 	properties: {
 		lines: {
 			type: "ARRAY",
-			description: "An array mirroring the input lines chunk. Each element corresponds to one input line.",
+			description: "An array where each element represents a line from the original lyrics chunk.",
 			items: {
 				type: "OBJECT",
-				description: "Contains the Pinyin for a single line.",
+				description: "Represents a single line with its singer tag (if any), characters, and corresponding pinyin.",
 				properties: {
+					singerTag: {
+						type: "STRING",
+						nullable: true,
+						description: "The identified singer/speaker tag (e.g., '[MALE]', '[DUET]', '[John]:') found EXACTLY at the beginning of the line, including brackets and any trailing colon. Should be null if no such tag is detected at the very start."
+					},
+					chars: {
+						type: "ARRAY",
+						description: "An array of single characters (Simplified Chinese or original non-Chinese) for the *lyric portion* of the line (excluding the singer tag). Preserve original case for non-Chinese. Each element must be a single character string.",
+						items: {
+							type: "STRING"
+						}
+					},
 					pinyins: {
 						type: "ARRAY",
-						description: "An array of Hanyu Pinyin strings (WITHOUT tone marks, e.g., 'wo', 'ai', 'ni') corresponding exactly to the sequence of characters in the original input line provided for this chunk. Use null for non-Chinese characters, punctuation, or whitespace. This array MUST have the same length as the number of characters in the corresponding input line.",
+						description: "An array of Hanyu Pinyin strings (without tone marks) corresponding to the characters in the 'chars' array. Use null for non-Chinese characters or punctuation/symbols. This array MUST have the same length as the 'chars' array.",
 						items: {
 							type: "STRING",
 							nullable: true
 						}
 					}
 				},
-				required: ["pinyins"]
+				required: ["singerTag", "chars", "pinyins"]
+			}
+		}
+	},
+	required: ["lines"]
+};
+
+// For Query Guessing
+const GEMINI_GUESS_SCHEMA = {
+	type: "OBJECT",
+	properties: {
+		guessed_traditional_chinese_title: {
+			type: "STRING",
+			nullable: true,
+			description: "If the input query appears to be pinyin, an English name, or a fragment primarily related to a Chinese song TITLE, provide the most likely full song title in Traditional Chinese characters. Return null if no reasonable song title guess can be made, or if the input seems to be only an artist."
+		},
+		guessed_traditional_chinese_artist: {
+			type: "STRING",
+			nullable: true,
+			description: "If the input query appears to be pinyin, an English name, or a fragment primarily related to a Chinese ARTIST name, provide the most likely full artist name in Traditional Chinese characters. Return null if no reasonable artist guess can be made, or if the input seems to be only a song title."
+		},
+		original_query: {
+			type: "STRING",
+			description: "The original input query, returned verbatim."
+		}
+	},
+	required: ["guessed_traditional_chinese_title", "guessed_traditional_chinese_artist", "original_query"]
+};
+
+// *** UPDATED: Schema for Pinyin Enrichment (with index and chars) ***
+const GEMINI_PINYIN_SCHEMA = {
+	type: "OBJECT",
+	properties: {
+		lines: {
+			type: "ARRAY",
+			description: "An array where each object corresponds to one input line from the chunk provided.",
+			items: {
+				type: "OBJECT",
+				description: "Contains the original line index, original characters, and the generated Pinyin for a single line.",
+				properties: {
+					originalLineIndex: {
+						type: "INTEGER",
+						description: "The original index (0-based) of this line as provided in the input chunk text (e.g., the number before the colon in '0: 你好'). Must be returned verbatim."
+					},
+					chars: {
+						type: "ARRAY",
+						description: "The array of original characters for this specific line, returned exactly as provided in the input chunk. Any whitespace should be included as well.",
+						items: { type: "STRING" }
+					},
+					pinyins: {
+						type: "ARRAY",
+						description: "An array of Hanyu Pinyin strings (WITHOUT tone marks, e.g., 'wo', 'ai', 'ni') corresponding exactly to the sequence of characters in the 'chars' array. Use null for non-Chinese characters, punctuation, or whitespace. This array MUST have the same length as the 'chars' array.",
+						items: {
+							type: "STRING",
+							nullable: true
+						}
+					}
+				},
+				required: ["originalLineIndex", "chars", "pinyins"]
 			}
 		}
 	},
@@ -371,8 +440,7 @@ async function tryLocalConversion(plainLyrics) {
 			for (const char of currentLineText) {
 				let pinyinResult = null;
 				if (CHINESE_REGEX.test(char)) {
-					// Use tiny-pinyin WITHOUT tone marks initially for speed
-					// Gemini will add tones later if enabled
+					// Use tiny-pinyin WITHOUT tone marks initially
 					const result = pinyin.convertToPinyin(char, { toneType: 'none', type: 'string' });
 					if (result !== char) {
 						pinyinResult = String(result).toLowerCase(); // Store basic pinyin
@@ -417,7 +485,6 @@ async function tryLocalConversion(plainLyrics) {
 }
 
 function clearSearchQuery() {
-	// Implementation unchanged...
 	searchQuery.value = '';
 	nextTick(() => {
 		searchInput.value?.focus();
@@ -428,18 +495,10 @@ function clearSearchQuery() {
 
 async function getChineseTitleArtistGuess(query, apiKey, signal) {
 	// Implementation unchanged...
-	if (!apiKey) {
-		console.warn("Gemini API Key not provided for query guessing.");
-		return { guessedTitle: null, guessedArtist: null, originalQuery: query, aborted: false };
-	}
-	if (signal.aborted) {
-		console.log("Query guessing aborted before start.");
-		return { guessedTitle: null, guessedArtist: null, originalQuery: query, aborted: true };
-	}
-
+	if (!apiKey) { console.warn("Gemini API Key not provided for query guessing."); return { guessedTitle: null, guessedArtist: null, originalQuery: query, aborted: false }; }
+	if (signal.aborted) { console.log("Query guessing aborted before start."); return { guessedTitle: null, guessedArtist: null, originalQuery: query, aborted: true }; }
 	console.log("Attempting query guess with Gemini for:", query);
-	errorMessage.value = ''; // Clear previous errors
-
+	errorMessage.value = '';
 	const prompt = `
         Analyze the input query to determine if it represents a Chinese song title, a Chinese artist name, or related terms (like pinyin or English equivalents).
         Task:
@@ -452,68 +511,19 @@ async function getChineseTitleArtistGuess(query, apiKey, signal) {
 
         Input Query: "${query}"
     `;
-
-	const requestBody = {
-		contents: [{ parts: [{ text: prompt }] }],
-		generationConfig: {
-			response_mime_type: "application/json",
-			response_schema: GEMINI_GUESS_SCHEMA,
-			temperature: 0.2
-		},
-		safetySettings: [
-			{ category: "HARM_CATEGORY_HARASSMENT", threshold: "BLOCK_NONE" },
-			{ category: "HARM_CATEGORY_HATE_SPEECH", threshold: "BLOCK_NONE" },
-			{ category: "HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold: "BLOCK_NONE" },
-			{ category: "HARM_CATEGORY_DANGEROUS_CONTENT", threshold: "BLOCK_NONE" },
-		]
-	};
+	const requestBody = { contents: [{ parts: [{ text: prompt }] }], generationConfig: { response_mime_type: "application/json", response_schema: GEMINI_GUESS_SCHEMA, temperature: 0.2 }, safetySettings: [{ category: "HARM_CATEGORY_HARASSMENT", threshold: "BLOCK_NONE" }, { category: "HARM_CATEGORY_HATE_SPEECH", threshold: "BLOCK_NONE" }, { category: "HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold: "BLOCK_NONE" }, { category: "HARM_CATEGORY_DANGEROUS_CONTENT", threshold: "BLOCK_NONE" },] };
 	const requestUrl = `${GEMINI_API_URL_NON_STREAMING}?key=${apiKey}`;
-
 	try {
-		const response = await fetch(requestUrl, {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json', },
-			body: JSON.stringify(requestBody),
-			signal: signal
-		});
-
-		if (!response.ok) {
-			let errorBodyText = await response.text(); console.error("Gemini Guess Error Response Body:", errorBodyText);
-			let errorJson = {}; try { errorJson = JSON.parse(errorBodyText); } catch (e) { /* ignore */ }
-			const geminiMessage = errorJson.error?.message || 'Unknown error during guess';
-			let friendlyMessage = `Gemini guess error (${response.status} ${response.statusText}). ${geminiMessage}`;
-			throw new Error(friendlyMessage);
-		}
-
+		const response = await fetch(requestUrl, { method: 'POST', headers: { 'Content-Type': 'application/json', }, body: JSON.stringify(requestBody), signal: signal });
+		if (!response.ok) { let errorBodyText = await response.text(); console.error("Gemini Guess Error Response Body:", errorBodyText); let errorJson = {}; try { errorJson = JSON.parse(errorBodyText); } catch (e) { /* ignore */ } const geminiMessage = errorJson.error?.message || 'Unknown error during guess'; let friendlyMessage = `Gemini guess error (${response.status} ${response.statusText}). ${geminiMessage}`; throw new Error(friendlyMessage); }
 		const data = await response.json();
 		const candidate = data?.candidates?.[0];
-		if (!candidate?.content?.parts?.[0]?.text) {
-			const finishReason = candidate?.finishReason; const safetyRatings = candidate?.safetyRatings; const promptFeedback = data.promptFeedback;
-			if (promptFeedback?.blockReason) throw new Error(`Gemini blocked guess prompt: ${promptFeedback.blockReason}`);
-			if (safetyRatings?.some(r => r.blocked)) throw new Error(`Gemini blocked guess response due to safety settings (${safetyRatings.find(r => r.blocked)?.category || 'Unknown'}).`);
-			if (finishReason && finishReason !== 'STOP') throw new Error(`Guess generation stopped unexpectedly: ${finishReason}`);
-			throw new Error("Invalid response structure from Gemini guess API.");
-		}
-
-		const jsonText = candidate.content.parts[0].text.trim();
-		let cleanedJsonText = jsonText; if (cleanedJsonText.startsWith('```json')) cleanedJsonText = cleanedJsonText.substring(7).trimStart(); if (cleanedJsonText.endsWith('```')) cleanedJsonText = cleanedJsonText.substring(0, cleanedJsonText.length - 3).trimEnd();
+		if (!candidate?.content?.parts?.[0]?.text) { const finishReason = candidate?.finishReason; const safetyRatings = candidate?.safetyRatings; const promptFeedback = data.promptFeedback; if (promptFeedback?.blockReason) throw new Error(`Gemini blocked guess prompt: ${promptFeedback.blockReason}`); if (safetyRatings?.some(r => r.blocked)) throw new Error(`Gemini blocked guess response due to safety settings (${safetyRatings.find(r => r.blocked)?.category || 'Unknown'}).`); if (finishReason && finishReason !== 'STOP') throw new Error(`Guess generation stopped unexpectedly: ${finishReason}`); throw new Error("Invalid response structure from Gemini guess API."); }
+		const jsonText = candidate.content.parts[0].text.trim(); let cleanedJsonText = jsonText; if (cleanedJsonText.startsWith('```json')) cleanedJsonText = cleanedJsonText.substring(7).trimStart(); if (cleanedJsonText.endsWith('```')) cleanedJsonText = cleanedJsonText.substring(0, cleanedJsonText.length - 3).trimEnd();
 		const result = JSON.parse(cleanedJsonText);
-
-		if (result && typeof result.original_query === 'string' && (result.guessed_traditional_chinese_title === null || typeof result.guessed_traditional_chinese_title === 'string') && (result.guessed_traditional_chinese_artist === null || typeof result.guessed_traditional_chinese_artist === 'string')) {
-			const guessedTitle = result.guessed_traditional_chinese_title || null; const guessedArtist = result.guessed_traditional_chinese_artist || null;
-			console.log("Gemini guess result:", { guessedTitle, guessedArtist });
-			return { guessedTitle, guessedArtist, originalQuery: result.original_query, aborted: false };
-		} else { throw new Error("Parsed JSON from guess API missing required fields or has incorrect types."); }
-
+		if (result && typeof result.original_query === 'string' && (result.guessed_traditional_chinese_title === null || typeof result.guessed_traditional_chinese_title === 'string') && (result.guessed_traditional_chinese_artist === null || typeof result.guessed_traditional_chinese_artist === 'string')) { const guessedTitle = result.guessed_traditional_chinese_title || null; const guessedArtist = result.guessed_traditional_chinese_artist || null; console.log("Gemini guess result:", { guessedTitle, guessedArtist }); return { guessedTitle, guessedArtist, originalQuery: result.original_query, aborted: false }; } else { throw new Error("Parsed JSON from guess API missing required fields or has incorrect types."); }
 	} catch (error) {
-		if (error.name === 'AbortError') {
-			console.log('Gemini guess fetch aborted.');
-			return { guessedTitle: null, guessedArtist: null, originalQuery: query, aborted: true };
-		} else {
-			console.error('Error getting Gemini query guess:', error);
-			errorMessage.value = `Failed to get query guess: ${error.message}`;
-			return { guessedTitle: null, guessedArtist: null, originalQuery: query, aborted: false };
-		}
+		if (error.name === 'AbortError') { console.log('Gemini guess fetch aborted.'); return { guessedTitle: null, guessedArtist: null, originalQuery: query, aborted: true }; } else { console.error('Error getting Gemini query guess:', error); errorMessage.value = `Failed to get query guess: ${error.message}`; return { guessedTitle: null, guessedArtist: null, originalQuery: query, aborted: false }; }
 	}
 }
 
@@ -523,39 +533,24 @@ async function searchSongs(queryToSearch) {
 	isLoadingSearch.value = true;
 	errorMessage.value = '';
 	noResultsFoundMessage.value = '';
-
 	const signal = currentAbortController.value?.signal;
-	if (!signal) {
-		console.warn("No abort signal available for searchSongs call.");
-		const tempController = new AbortController(); signal = tempController.signal;
-	}
-
+	if (!signal) { console.warn("No abort signal available for searchSongs call."); const tempController = new AbortController(); signal = tempController.signal; }
 	try {
 		const url = `${LRCLIB_BASE_URL}/api/search?q=${encodeURIComponent(queryToSearch)}`;
 		console.log("Searching LRCLIB with query:", queryToSearch);
 		const response = await fetch(url, { signal });
-
 		if (!response.ok) { throw new Error(`LRCLIB search failed: ${response.statusText} (Status: ${response.status})`); }
 		const data = await response.json();
-
 		if (!signal.aborted) {
 			if (queryToSearch === lastSearchedQuery.value) {
 				searchResults.value = data || [];
-				if (searchResults.value.length === 0) {
-					if (guessedSearchQuery.value && originalSearchQuery.value) { noResultsFoundMessage.value = `No results found for guessed query "${guessedSearchQuery.value}". Try searching for "${originalSearchQuery.value}" or refining your search.`; }
-					else { noResultsFoundMessage.value = `No results found for "${queryToSearch}". Try different keywords.`; }
-				}
+				if (searchResults.value.length === 0) { if (guessedSearchQuery.value && originalSearchQuery.value) { noResultsFoundMessage.value = `No results found for guessed query "${guessedSearchQuery.value}". Try searching for "${originalSearchQuery.value}" or refining your search.`; } else { noResultsFoundMessage.value = `No results found for "${queryToSearch}". Try different keywords.`; } }
 			} else { console.log("Search results received, but query context has changed. Discarding."); }
 		} else { console.log("LRCLIB search aborted before processing results."); }
 	} catch (error) {
-		if (error.name === 'AbortError') { console.log('LRCLIB search fetch aborted successfully.'); }
-		else { console.error('Error searching songs:', error); if (queryToSearch === lastSearchedQuery.value) { errorMessage.value = `Error searching songs: ${error.message}`; } }
+		if (error.name === 'AbortError') { console.log('LRCLIB search fetch aborted successfully.'); } else { console.error('Error searching songs:', error); if (queryToSearch === lastSearchedQuery.value) { errorMessage.value = `Error searching songs: ${error.message}`; } }
 	} finally {
-		if (!signal.aborted) {
-			if (currentAbortController.value && currentAbortController.value.signal === signal) { isLoadingSearch.value = false; }
-			else if (!currentAbortController.value) { isLoadingSearch.value = false; }
-			else { console.log("SearchSongs finished, but a newer operation is active. Loading state managed elsewhere."); }
-		}
+		if (!signal.aborted) { if (currentAbortController.value && currentAbortController.value.signal === signal) { isLoadingSearch.value = false; } else if (!currentAbortController.value) { isLoadingSearch.value = false; } else { console.log("SearchSongs finished, but a newer operation is active. Loading state managed elsewhere."); } }
 	}
 }
 
@@ -571,22 +566,19 @@ async function getLyrics(songId, signal) {
 		const songDetails = { trackName: data.trackName, artistName: data.artistName, albumName: data.albumName, duration: data.duration };
 		return { ...data, ...songDetails };
 	} catch (error) {
-		if (error.name === 'AbortError') { console.log('Get lyrics fetch aborted successfully.'); return { aborted: true }; }
-		else { console.error('Error getting lyrics:', error); errorMessage.value = `Error fetching lyrics: ${error.message}`; return null; }
+		if (error.name === 'AbortError') { console.log('Get lyrics fetch aborted successfully.'); return { aborted: true }; } else { console.error('Error getting lyrics:', error); errorMessage.value = `Error fetching lyrics: ${error.message}`; return null; }
 	}
 }
 
 // --- Gemini Fallback Conversion ---
 function transformRawLineData(lineData, originalLineText = "??") {
-	// Implementation unchanged...
+	// Implementation unchanged... (for lyrics fallback)
 	if (!lineData || typeof lineData !== 'object' || !Array.isArray(lineData.chars) || !Array.isArray(lineData.pinyins) || typeof lineData.singerTag === 'undefined') { console.warn(`Invalid line structure received from API:`, lineData, `Original line approx: "${originalLineText}"`); return { items: [{ char: `[Invalid API Data for line: ${originalLineText}]`, pinyin: null }], singerTag: null, originalText: `[Invalid API Data] ${originalLineText}` }; }
 	const singerTag = lineData.singerTag === "" || lineData.singerTag === undefined || lineData.singerTag === null ? null : lineData.singerTag;
 	const maxLength = Math.max(lineData.chars.length, lineData.pinyins.length);
 	if (lineData.chars.length !== lineData.pinyins.length) { console.warn(`Mismatched lengths in API response. Chars: ${lineData.chars.length}, Pinyins: ${lineData.pinyins.length}. Padding/truncating. Orig: "${originalLineText}"`, lineData); }
 	const items = [];
-	for (let i = 0; i < maxLength; i++) {
-		const char = (i < lineData.chars.length && typeof lineData.chars[i] === 'string') ? lineData.chars[i] : '?'; const pinyin = (i < lineData.pinyins.length && (typeof lineData.pinyins[i] === 'string' || lineData.pinyins[i] === null)) ? lineData.pinyins[i] : null; items.push({ char, pinyin });
-	}
+	for (let i = 0; i < maxLength; i++) { const char = (i < lineData.chars.length && typeof lineData.chars[i] === 'string') ? lineData.chars[i] : '?'; const pinyin = (i < lineData.pinyins.length && (typeof lineData.pinyins[i] === 'string' || lineData.pinyins[i] === null)) ? lineData.pinyins[i] : null; items.push({ char, pinyin }); }
 	const reconstructedOriginal = lineData.chars.join(''); if (lineData.chars.length === 0 && lineData.pinyins.length === 0) { return { items: [], singerTag: singerTag, originalText: "" }; }
 	return { items, singerTag, originalText: reconstructedOriginal };
 }
@@ -600,22 +592,12 @@ async function streamProcessLyricsChunk(
 	onError,         // Callback: (error: Error) => void
 	onComplete       // Callback: () => void
 ) {
+	// Implementation unchanged... (for lyrics fallback)
 	if (!lyricsChunkText || !lyricsChunkText.trim()) { onComplete(); return; }
 	if (abortSignal.aborted) { onError(new DOMException('Operation aborted before chunk processing', 'AbortError')); onComplete(); return; }
-
-	let accumulatedJsonText = '';
-	let parsePosition = 0; // Position in accumulatedJsonText up to which we've successfully processed
-	let inLinesArray = false; // State flag: are we currently inside the "lines": [...] structure?
-	let braceLevel = 0; // Current nesting level of braces {}
-	let objectStartIndex = -1; // Start index of the current potential object being parsed
-	let foundCompleteObjectInCurrentEvent = false;
-
-	let fullResponseReceived = false;
-	let finalError = null;
-	let processedLineCount = 0; // Total lines *sent* via callback for this chunk
-	const originalChunkLinesForContext = lyricsChunkText.split('\n'); // Cache for context lookup
-
-	// Prompt and initial request setup remains the same...
+	let accumulatedJsonText = ''; let parsePosition = 0; let inLinesArray = false; let braceLevel = 0; let objectStartIndex = -1; let foundCompleteObjectInCurrentEvent = false;
+	let fullResponseReceived = false; let finalError = null; let processedLineCount = 0;
+	const originalChunkLinesForContext = lyricsChunkText.split('\n');
 	const prompt = `
     Analyze the following chunk of song lyrics line by line. Your output MUST be ONLY the JSON object matching the schema.
     For each line in this chunk:
@@ -638,258 +620,111 @@ async function streamProcessLyricsChunk(
     ${lyricsChunkText}
     ---
     `;
-
-
 	try {
 		const requestBody = { contents: [{ parts: [{ text: prompt }] }], generationConfig: { response_mime_type: "application/json", response_schema: schema, temperature: 0.2 }, safetySettings: [{ category: "HARM_CATEGORY_HARASSMENT", threshold: "BLOCK_NONE" }, { category: "HARM_CATEGORY_HATE_SPEECH", threshold: "BLOCK_NONE" }, { category: "HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold: "BLOCK_NONE" }, { category: "HARM_CATEGORY_DANGEROUS_CONTENT", threshold: "BLOCK_NONE" },] };
-		const requestUrl = `${GEMINI_API_URL_STREAMING}?key=${apiKey}&alt=sse`;
+		const requestUrl = `${GEMINI_LITE_API_URL_STREAMING}?key=${apiKey}&alt=sse`;
 		const response = await fetch(requestUrl, { method: 'POST', headers: { 'Content-Type': 'application/json', }, body: JSON.stringify(requestBody), signal: abortSignal });
-
-		// Response validation remains the same...
-		if (!response.ok) {
-			let errorBodyText = await response.text(); console.error("Gemini Fetch Error Response Body:", errorBodyText);
-			let errorJson = {}; try { errorJson = JSON.parse(errorBodyText); } catch (e) { /* ignore */ }
-			const geminiMessage = errorJson.error?.message || 'Unknown error'; let friendlyMessage = `Gemini API error (${response.status} ${response.statusText}). ${geminiMessage}`;
-			if (response.status === 400 && errorBodyText.includes("API_KEY_INVALID")) friendlyMessage = `Invalid Gemini API Key. Please check and re-enter.`;
-			else if (response.status === 403) friendlyMessage = `Permission denied. Ensure the Gemini API is enabled for your key/project.`;
-			else if (response.status === 429) friendlyMessage = `Rate limit exceeded. Please wait and try again.`;
-			else if (response.status === 400) friendlyMessage = `Gemini API Bad Request (${response.status}): ${geminiMessage}`;
-			else if (response.status >= 500) friendlyMessage = `Gemini server error (${response.status}). Please try again later.`;
-			throw new Error(friendlyMessage);
-		}
+		if (!response.ok) { let errorBodyText = await response.text(); console.error("Gemini Fetch Error Response Body:", errorBodyText); let errorJson = {}; try { errorJson = JSON.parse(errorBodyText); } catch (e) { /* ignore */ } const geminiMessage = errorJson.error?.message || 'Unknown error'; let friendlyMessage = `Gemini API error (${response.status} ${response.statusText}). ${geminiMessage}`; if (response.status === 400 && errorBodyText.includes("API_KEY_INVALID")) friendlyMessage = `Invalid Gemini API Key. Please check and re-enter.`; else if (response.status === 403) friendlyMessage = `Permission denied. Ensure the Gemini API is enabled for your key/project.`; else if (response.status === 429) friendlyMessage = `Rate limit exceeded. Please wait and try again.`; else if (response.status === 400) friendlyMessage = `Gemini API Bad Request (${response.status}): ${geminiMessage}`; else if (response.status >= 500) friendlyMessage = `Gemini server error (${response.status}). Please try again later.`; throw new Error(friendlyMessage); }
 		if (!response.body) throw new Error("Response body is null (Streaming)");
-
 		const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
 		let done = false; let currentBuffer = '';
-
 		while (!done) {
 			if (abortSignal.aborted) { reader.cancel('Operation aborted by user'); throw new DOMException('Operation aborted during streaming', 'AbortError'); }
 			const { value, done: streamDone } = await reader.read(); done = streamDone;
 			if (value) {
-				currentBuffer += value.replace(/\r/g, ''); // Clean potential carriage returns
-				const messageBoundary = "\n\n"; let boundaryIndex;
-
+				currentBuffer += value.replace(/\r/g, ''); const messageBoundary = "\n\n"; let boundaryIndex;
 				while ((boundaryIndex = currentBuffer.indexOf(messageBoundary)) !== -1) {
-					const message = currentBuffer.substring(0, boundaryIndex);
-					currentBuffer = currentBuffer.substring(boundaryIndex + messageBoundary.length);
-					if (abortSignal.aborted) break;
+					const message = currentBuffer.substring(0, boundaryIndex); currentBuffer = currentBuffer.substring(boundaryIndex + messageBoundary.length); if (abortSignal.aborted) break;
 					const lines = message.split('\n');
-
 					for (const line of lines) {
 						if (line.startsWith('data:')) {
 							const jsonDataChunk = line.substring(5).trim(); if (!jsonDataChunk) continue;
 							try {
-								const chunkData = JSON.parse(jsonDataChunk); // Parse the SSE wrapper JSON
-								const textContent = chunkData.candidates?.[0]?.content?.parts?.[0]?.text;
-
+								const chunkData = JSON.parse(jsonDataChunk); const textContent = chunkData.candidates?.[0]?.content?.parts?.[0]?.text;
 								if (textContent !== undefined && textContent !== null) {
-									accumulatedJsonText += textContent;
-									foundCompleteObjectInCurrentEvent = false; // Reset flag for this new data
-									let newlyProcessedLines = []; // Lines found *in this iteration*
-
-									// --- *** START: Brace Counting Parsing Logic *** ---
-									while (parsePosition < accumulatedJsonText.length) { // Keep parsing as long as there's new text
+									accumulatedJsonText += textContent; foundCompleteObjectInCurrentEvent = false; let newlyProcessedLines = [];
+									while (parsePosition < accumulatedJsonText.length) {
 										const char = accumulatedJsonText[parsePosition];
-
-										if (!inLinesArray) {
-											// Look for the start of the "lines" array
-											// This is a simplified check; robust parsing would find the key first
-											const linesStartMarker = '"lines":';
-											const windowStart = Math.max(0, parsePosition - linesStartMarker.length - 5); // Look back a bit
-											if (accumulatedJsonText.substring(windowStart, parsePosition + 1).includes(linesStartMarker)) {
-												// Now look for the opening bracket after the marker
-												const bracketIndex = accumulatedJsonText.indexOf('[', parsePosition);
-												if (bracketIndex !== -1) {
-													// console.log("Found 'lines': ["); // Debug
-													inLinesArray = true;
-													braceLevel = 0; // Reset brace level for array content
-													parsePosition = bracketIndex + 1; // Move past '['
-													continue; // Re-evaluate the character at the new position
-												}
-											}
-										} else {
-											// We are inside the "lines" array
-											if (char === '{') {
-												if (braceLevel === 0) {
-													objectStartIndex = parsePosition; // Mark start of a potential top-level object
-												}
-												braceLevel++;
-											} else if (char === '}') {
+										if (!inLinesArray) { const linesStartMarker = '"lines":'; const windowStart = Math.max(0, parsePosition - linesStartMarker.length - 5); if (accumulatedJsonText.substring(windowStart, parsePosition + 1).includes(linesStartMarker)) { const bracketIndex = accumulatedJsonText.indexOf('[', parsePosition); if (bracketIndex !== -1) { inLinesArray = true; braceLevel = 0; parsePosition = bracketIndex + 1; continue; } } }
+										else {
+											if (char === '{') { if (braceLevel === 0) { objectStartIndex = parsePosition; } braceLevel++; }
+											else if (char === '}') {
 												if (braceLevel > 0) {
-													braceLevel--;
-													if (braceLevel === 0 && objectStartIndex !== -1) {
-														// Found a complete top-level object within the array
+													braceLevel--; if (braceLevel === 0 && objectStartIndex !== -1) {
 														const objectString = accumulatedJsonText.substring(objectStartIndex, parsePosition + 1);
-														// console.log("Attempting parse on object:", objectString.substring(0, 50)+"..."); // Debug
 														try {
 															const parsedLine = JSON.parse(objectString);
-															// Basic validation
-															if (parsedLine && Array.isArray(parsedLine.chars) && Array.isArray(parsedLine.pinyins)) {
-
-																const originalIndexInChunk = processedLineCount + newlyProcessedLines.length;
-																const originalTextForContext = originalChunkLinesForContext[originalIndexInChunk] ?? `[Line ${originalIndexInChunk} Context Unavailable]`;
-
-																const transformed = transformRawLineData(parsedLine, originalTextForContext);
-																newlyProcessedLines.push(transformed);
-																foundCompleteObjectInCurrentEvent = true;
-															} else {
-																console.warn("Parsed object invalid structure:", parsedLine);
-															}
-														} catch (parseError) {
-															// This might happen if braces are mismatched due to stream truncation within the object
-															console.warn(`Parse error on supposed complete object (start ${objectStartIndex}, end ${parsePosition}):`, parseError.message, objectString.substring(0, 100) + "...");
-														}
-														objectStartIndex = -1; // Reset for the next object
+															if (parsedLine && Array.isArray(parsedLine.chars) && Array.isArray(parsedLine.pinyins)) { const originalIndexInChunk = processedLineCount + newlyProcessedLines.length; const originalTextForContext = originalChunkLinesForContext[originalIndexInChunk] ?? `[Line ${originalIndexInChunk} Context Unavailable]`; const transformed = transformRawLineData(parsedLine, originalTextForContext); newlyProcessedLines.push(transformed); foundCompleteObjectInCurrentEvent = true; } else { console.warn("Parsed object invalid structure:", parsedLine); }
+														} catch (parseError) { console.warn(`Parse error on supposed complete object (start ${objectStartIndex}, end ${parsePosition}):`, parseError.message, objectString.substring(0, 100) + "..."); }
+														objectStartIndex = -1;
 													}
 												}
-											} else if (char === ']') {
-												// Potential end of the "lines" array
-												// Check if braceLevel is 0 (or should be 0 if parsing was perfect)
-												// More robust check: check if the *overall* JSON seems to be ending.
-												// For simplicity here, we'll just assume it might end.
-												if (braceLevel === 0) {
-													// console.log("Found potential end of 'lines' array ]"); // Debug
-													inLinesArray = false; // Exit array state
-													// We could try parsing the entire accumulated text here for final validation
-												}
-											}
-										}
-										parsePosition++; // Move to the next character
-									} // End while(parsePosition < accumulatedJsonText.length)
-									// --- *** END: Brace Counting Parsing Logic *** ---
-
-									// If we found new lines in this iteration, send them
-									if (newlyProcessedLines.length > 0) {
-										// console.log(`Stream: Sending ${newlyProcessedLines.length} new lines to UI.`); // Debug
-										onLinesReceived(newlyProcessedLines);
-										processedLineCount += newlyProcessedLines.length;
+											} else if (char === ']') { if (braceLevel === 0) { inLinesArray = false; } }
+										} parsePosition++;
 									}
-
-									// If we processed data, potentially reset parsePosition to avoid rescanning already processed text *unless*
-									// an object might be incomplete. Resetting parsePosition fully might be too simple if an object
-									// started but didn't finish in this chunk.
-									// Safer approach: parsePosition is naturally advanced. We just need to handle the start correctly.
-									// Let parsePosition remain where it is for the next chunk addition.
-
-
-								} else { // Handle finish reason, safety etc.
-									const finishReason = chunkData.candidates?.[0]?.finishReason;
-									const safetyRatings = chunkData.candidates?.[0]?.safetyRatings;
-									const promptFeedback = chunkData.promptFeedback;
-									// Error/Finish handling unchanged...
+									if (newlyProcessedLines.length > 0) { onLinesReceived(newlyProcessedLines); processedLineCount += newlyProcessedLines.length; }
+								} else {
+									const finishReason = chunkData.candidates?.[0]?.finishReason; const safetyRatings = chunkData.candidates?.[0]?.safetyRatings; const promptFeedback = chunkData.promptFeedback;
 									if (promptFeedback?.blockReason) { console.error(`Gemini prompt blocked: ${promptFeedback.blockReason}`, promptFeedback); throw new Error(`Gemini blocked the request: ${promptFeedback.blockReason}`); }
 									if (safetyRatings?.some(r => r.blocked)) { const blockedReason = safetyRatings.find(r => r.blocked)?.category || 'Unknown'; console.error(`Gemini response blocked due to safety ratings: ${blockedReason}`, safetyRatings); throw new Error(`Gemini blocked the response due to safety settings (${blockedReason}).`); }
 									if (finishReason && finishReason !== 'STOP') { console.warn(`Stream for chunk finished with reason: ${finishReason}`); if (finishReason === 'MAX_TOKENS') finalError = new Error("Processing chunk stopped: Max length reached."); else if (finishReason === 'SAFETY') finalError = new Error(`Processing chunk stopped due to safety settings.`); else finalError = new Error(`Processing chunk stopped unexpectedly: ${finishReason}`); }
 									if (finishReason === 'STOP') { fullResponseReceived = true; }
 								}
-							} catch (sseParseError) { // Error parsing the SSE wrapper
-								console.error(`Error parsing SSE data chunk:`, sseParseError, `Chunk: "${jsonDataChunk}"`);
-								if (!finalError) finalError = new Error(`Error parsing streaming data: ${sseParseError.message}`);
-							}
+							} catch (sseParseError) { console.error(`Error parsing SSE data chunk:`, sseParseError, `Chunk: "${jsonDataChunk}"`); if (!finalError) finalError = new Error(`Error parsing streaming data: ${sseParseError.message}`); }
 						}
-					}
-					if (abortSignal.aborted) break;
-				} // End while(messageBoundary)
-			} // End if(value)
-		} // End while(!done)
-
-		// --- Final Processing ---
-		// The character-by-character parser should ideally handle everything.
-		// A final parse of the *entire* accumulated text *could* be done here
-		// as a fallback, but it risks duplicating lines if the main loop
-		// was slightly imperfect. Let's rely on the main loop for now.
-		if (!finalError && fullResponseReceived && objectStartIndex !== -1) {
-			console.warn("Stream finished, but parser might be inside an incomplete object (braceLevel:", braceLevel, "start:", objectStartIndex + ")");
-			// Potentially try one last parse if braceLevel became 0 somehow?
+					} if (abortSignal.aborted) break;
+				}
+			}
 		}
-
-
-	} catch (error) {
-		if (error.name === 'AbortError') { console.log('Stream processing aborted for chunk.'); if (!finalError) finalError = error; }
-		else { console.error('!!! Error in streamProcessLyricsChunk !!!:', error); if (!finalError) finalError = error; }
-	} finally {
-		if (finalError) { onError(finalError); }
-		onComplete();
-	}
+		if (!finalError && fullResponseReceived && objectStartIndex !== -1) { console.warn("Stream finished, but parser might be inside an incomplete object (braceLevel:", braceLevel, "start:", objectStartIndex + ")"); }
+	} catch (error) { if (error.name === 'AbortError') { console.log('Stream processing aborted for chunk.'); if (!finalError) finalError = error; } else { console.error('!!! Error in streamProcessLyricsChunk !!!:', error); if (!finalError) finalError = error; } } finally { if (finalError) { onError(finalError); } onComplete(); }
 }
 
 async function convertChineseLyricsViaGemini(plainLyrics) {
-	// Implementation unchanged...
+	// Implementation unchanged... (for lyrics fallback)
 	if (!geminiApiKey.value) { errorMessage.value = "Local processing failed. Please enter your Gemini API Key for cloud conversion fallback."; showApiKeyInput.value = true; isLoadingConversion.value = false; conversionProgress.value = '(API Key Required)'; return; }
 	const signal = currentAbortController.value?.signal;
 	if (signal?.aborted) { console.log("Gemini conversion aborted before starting."); return; }
 	if (!signal) { console.error("!!! AbortController signal missing in convertChineseLyricsViaGemini !!!"); errorMessage.value = "Internal error: Missing control signal for conversion."; isLoadingConversion.value = false; return; }
-
 	isLoadingConversion.value = true; errorMessage.value = ''; conversionProgress.value = '(Starting cloud conversion...)';
 	processedLyrics.value = { isChinese: true, lines: [] }; // Initialize structure
 	let totalLinesProcessed = 0; const linesArray = plainLyrics.split('\n'); const totalInputLines = linesArray.length; const numChunks = Math.ceil(totalInputLines / API_INPUT_CHUNK_SIZE); let overallError = null;
-
 	try {
 		for (let chunkIndex = 0; chunkIndex < numChunks; chunkIndex++) {
 			if (overallError || signal.aborted) break;
 			const startIndex = chunkIndex * API_INPUT_CHUNK_SIZE; const endIndex = startIndex + API_INPUT_CHUNK_SIZE; const currentChunkLines = linesArray.slice(startIndex, endIndex); const chunkText = currentChunkLines.join('\n');
-			if (!chunkText.trim()) {
-				if (currentChunkLines.every(l => l.trim() === '')) {
-					const emptyLineObjects = currentChunkLines.map(() => ({ items: [], singerTag: null, originalText: "" }));
-					if (processedLyrics.value?.lines) { processedLyrics.value.lines = processedLyrics.value.lines.concat(emptyLineObjects); totalLinesProcessed += emptyLineObjects.length; conversionProgress.value = `(Cloud chunk ${chunkIndex + 1}/${numChunks}, Line ${totalLinesProcessed}/${totalInputLines}...)`; await nextTick(); }
-				} continue;
-			}
+			if (!chunkText.trim()) { if (currentChunkLines.every(l => l.trim() === '')) { const emptyLineObjects = currentChunkLines.map(() => ({ items: [], singerTag: null, originalText: "" })); if (processedLyrics.value?.lines) { processedLyrics.value.lines = processedLyrics.value.lines.concat(emptyLineObjects); totalLinesProcessed += emptyLineObjects.length; conversionProgress.value = `(Cloud chunk ${chunkIndex + 1}/${numChunks}, Line ${totalLinesProcessed}/${totalInputLines}...)`; await nextTick(); } } continue; }
 			conversionProgress.value = `(Cloud chunk ${chunkIndex + 1}/${numChunks}, Line ${totalLinesProcessed}/${totalInputLines}...)`; await nextTick();
-
 			await new Promise((resolve, reject) => {
-				const handleNewLines = (newLines) => {
-					if (signal.aborted) return;
-					if (processedLyrics.value?.lines) { // Check if structure still exists
-						processedLyrics.value.lines = processedLyrics.value.lines.concat(newLines); totalLinesProcessed += newLines.length;
-						conversionProgress.value = `(Cloud chunk ${chunkIndex + 1}/${numChunks}, Line ${totalLinesProcessed}/${totalInputLines}...)`; nextTick();
-					} else { console.error("processedLyrics state invalid during cloud conversion stream."); overallError = new Error("Internal state error during conversion."); reject(overallError); }
-				};
-				const handleStreamError = (error) => {
-					if (error.name !== 'AbortError') { console.error(`Error during Gemini conversion (Chunk ${chunkIndex + 1}):`, error); errorMessage.value = `Gemini error: ${error.message}. Partial results may be shown.`; overallError = error; conversionProgress.value = `(Error in Cloud Chunk ${chunkIndex + 1})`; reject(error); }
-					else { console.log(`Gemini Chunk ${chunkIndex + 1} aborted.`); overallError = error; resolve(); /* Resolve on abort */ }
-				};
-				const handleStreamComplete = () => { resolve(); }; // Resolve on normal completion
+				const handleNewLines = (newLines) => { if (signal.aborted) return; if (processedLyrics.value?.lines) { processedLyrics.value.lines = processedLyrics.value.lines.concat(newLines); totalLinesProcessed += newLines.length; conversionProgress.value = `(Cloud chunk ${chunkIndex + 1}/${numChunks}, Line ${totalLinesProcessed}/${totalInputLines}...)`; nextTick(); } else { console.error("processedLyrics state invalid during cloud conversion stream."); overallError = new Error("Internal state error during conversion."); reject(overallError); } };
+				const handleStreamError = (error) => { if (error.name !== 'AbortError') { console.error(`Error during Gemini conversion (Chunk ${chunkIndex + 1}):`, error); errorMessage.value = `Gemini error: ${error.message}. Partial results may be shown.`; overallError = error; conversionProgress.value = `(Error in Cloud Chunk ${chunkIndex + 1})`; reject(error); } else { console.log(`Gemini Chunk ${chunkIndex + 1} aborted.`); overallError = error; resolve(); } };
+				const handleStreamComplete = () => { resolve(); };
 				streamProcessLyricsChunk(chunkText, geminiApiKey.value, GEMINI_LYRICS_SCHEMA, signal, handleNewLines, handleStreamError, handleStreamComplete);
 			});
 		}
-	} catch (error) { // Catch errors from the Promise reject
-		if (error.name !== 'AbortError' && !overallError) { // Only log if not already handled
-			console.error('!!! Overall error during Gemini chunked conversion !!!:', error); if (!errorMessage.value) errorMessage.value = `Unexpected error during cloud conversion: ${error.message}`; overallError = error;
-		} else if (error.name === 'AbortError' && !overallError) { console.log("Overall Gemini conversion aborted."); overallError = error; }
-	} finally {
+	} catch (error) { if (error.name !== 'AbortError' && !overallError) { console.error('!!! Overall error during Gemini chunked conversion !!!:', error); if (!errorMessage.value) errorMessage.value = `Unexpected error during cloud conversion: ${error.message}`; overallError = error; } else if (error.name === 'AbortError' && !overallError) { console.log("Overall Gemini conversion aborted."); overallError = error; } } finally {
 		isLoadingConversion.value = false;
-		if (overallError?.name === 'AbortError' || signal.aborted) conversionProgress.value = '(Cloud conversion Cancelled)';
-		else if (overallError) conversionProgress.value = `(Cloud conversion finished with error)`;
-		else conversionProgress.value = `(Cloud conversion Complete - ${totalLinesProcessed} lines processed)`;
+		if (overallError?.name === 'AbortError' || signal.aborted) conversionProgress.value = '(Cloud conversion Cancelled)'; else if (overallError) conversionProgress.value = `(Cloud conversion finished with error)`; else conversionProgress.value = `(Cloud conversion Complete - ${totalLinesProcessed} lines processed)`;
 		setTimeout(() => { const isErrorOrCancel = overallError || signal.aborted || conversionProgress.value?.includes('Cancelled') || conversionProgress.value?.includes('error'); if (!isErrorOrCancel || !errorMessage.value) conversionProgress.value = ''; }, 5000);
-
-		// Fallback display logic
-		if (overallError && overallError.name !== 'AbortError' && (!processedLyrics.value || !processedLyrics.value.lines || processedLyrics.value.lines.length === 0)) {
-			console.warn("Gemini conversion failed, falling back to plain text display."); errorMessage.value = `Cloud conversion failed. Displaying raw lyrics. Error: ${overallError.message}`;
-			processedLyrics.value = { isChinese: false, lines: plainLyrics.split('\n').map(line => ({ items: [], singerTag: null, originalText: line })) };
-		} else if (!overallError && !signal.aborted) {
-			// Check if processed lines match input lines (ignoring empty lines)
-			const nonEmptyInputLines = linesArray.filter(line => line.trim() !== '').length;
-			// Check non-empty processed lines
-			const nonEmptyProcessedLines = processedLyrics.value?.lines?.filter(line => line.originalText?.trim() !== '' || line.items?.length > 0).length ?? 0;
-			if (nonEmptyProcessedLines < nonEmptyInputLines) console.warn(`Potential Issue: Gemini processed non-empty lines (${nonEmptyProcessedLines}) less than non-empty input lines (${nonEmptyInputLines}).`);
-		}
+		if (overallError && overallError.name !== 'AbortError' && (!processedLyrics.value || !processedLyrics.value.lines || processedLyrics.value.lines.length === 0)) { console.warn("Gemini conversion failed, falling back to plain text display."); errorMessage.value = `Cloud conversion failed. Displaying raw lyrics. Error: ${overallError.message}`; processedLyrics.value = { isChinese: false, lines: plainLyrics.split('\n').map(line => ({ items: [], singerTag: null, originalText: line })) }; }
+		else if (!overallError && !signal.aborted) { const nonEmptyInputLines = linesArray.filter(line => line.trim() !== '').length; const nonEmptyProcessedLines = processedLyrics.value?.lines?.filter(line => line.originalText?.trim() !== '' || line.items?.length > 0).length ?? 0; if (nonEmptyProcessedLines < nonEmptyInputLines) console.warn(`Potential Issue: Gemini processed non-empty lines (${nonEmptyProcessedLines}) less than non-empty input lines (${nonEmptyInputLines}).`); }
 	}
 }
 
-// --- *** NEW: Gemini Pinyin Enrichment Functions *** ---
+// --- *** NEW/UPDATED: Gemini Pinyin Enrichment Functions *** ---
 
 /**
- * Streams Pinyin enrichment request to Gemini for a chunk of *characters*.
+ * Streams Pinyin enrichment request to Gemini for a chunk of lines.
+ * Each line includes its original index and characters.
+ * Expects the response to mirror this structure.
  * Updates the UI *in place* via the onPinyinLinesReceived callback.
- * Uses brace-counting to parse streamed JSON objects.
  */
 async function streamEnrichPinyinChunk(
 	chunkLinesData, // Array of { originalLineIndex: number, chars: string[] }
 	apiKey,
 	schema, // GEMINI_PINYIN_SCHEMA
 	abortSignal,
-	onPinyinLinesReceived, // Callback: (pinyinLines: { pinyins: (string|null)[] }[], chunkStartIndex: number) => void
+	onPinyinLinesReceived, // Callback: (pinyinLines: { originalLineIndex: number, chars: string[], pinyins: (string|null)[] }[]) => void
 	onError, // Callback: (error: Error) => void
 	onComplete // Callback: () => void
 ) {
@@ -897,33 +732,36 @@ async function streamEnrichPinyinChunk(
 	if (abortSignal.aborted) { onError(new DOMException('Operation aborted before Pinyin enrichment chunk processing', 'AbortError')); onComplete(); return; }
 
 	// --- Brace Counting State ---
-	let accumulatedJsonText = '';
-	let parsePosition = 0;
-	let inLinesArray = false;
-	let braceLevel = 0;
-	let objectStartIndex = -1;
-	let foundCompleteObjectInCurrentEvent = false; // Flag specifically for objects found *within* the current stream event processing
+	let accumulatedJsonText = ''; let parsePosition = 0; let inLinesArray = false; let braceLevel = 0; let objectStartIndex = -1; let foundCompleteObjectInCurrentEvent = false;
 	// ---------------------------
 
 	let fullResponseReceived = false;
 	let finalError = null;
-	const chunkStartIndex = chunkLinesData[0]?.originalLineIndex ?? 0; // Global index of the first line in this chunk
-	let processedPinyinLineCountInChunk = 0; // Count lines sent via callback
+	let processedPinyinLineCountInChunk = 0; // Count lines sent via callback FOR THIS CHUNK
 
-	const inputTextChunk = chunkLinesData.map(lineData => lineData.chars.join('')).join('\n');
+	// Prepare input text for Gemini, including the original index for each line
+	const inputTextChunk = chunkLinesData.map(lineData => `${lineData.originalLineIndex}: ${lineData.chars.join('')}`).join('\n');
 
-	// Prompt remains the same for Pinyin enrichment
+	// *** UPDATED Prompt for Pinyin enrichment (expects index: text input, requires index, chars, pinyins output) ***
 	const prompt = `
-    Analyze the following chunk of Chinese text line by line. Your output MUST be ONLY the JSON object matching the schema.
-    For each line in this chunk:
-    1. Create a 'pinyins' array containing the Hanyu Pinyin WITHOUT tone marks (e.g., 'wo', 'ai', 'ni') for each corresponding character in the input line.
-    2. Use null for any non-Chinese characters (letters, numbers, punctuation, symbols, emoji, whitespace) or empty characters (e.g spaces) within the line.
-    3. The 'pinyins' array MUST have the exact same length as the number of characters in the corresponding input line for this chunk.
-    4. Maintain the original line structure. Each input line corresponds to one object in the output 'lines' array. An empty input line should result in an object with pinyins: [].
+    Analyze the following chunk of text line by line. Each line is prefixed with its original 0-based index followed by a colon and space (e.g., "0: 你好世界"). Your output MUST be ONLY the JSON object matching the schema.
+
+    For each line provided in the input chunk:
+    1. Identify the 'originalLineIndex' (the number before the colon).
+    2. Identify the 'chars' (the text content after the colon).
+    3. Create a 'pinyins' array containing the Hanyu Pinyin WITHOUT tone marks (e.g., 'wo', 'ai', 'ni') for each corresponding character in the 'chars'.
+    4. Use null in the 'chars' and the 'pinyins' array for any non-Chinese characters (letters, numbers, punctuation, symbols, emoji, whitespace) or empty characters within the line.
+    5. The 'pinyins' array MUST have the exact same length as the number of characters in the 'chars' for that specific line.
+    6. Construct an object containing:
+       - 'originalLineIndex': The original index received for this line (MUST be returned verbatim).
+       - 'chars': An array of single character strings, exactly matching the characters received for this line (MUST be returned verbatim).
+       - 'pinyins': The generated pinyin array derived from the 'chars'.
+    7. Collect these objects into the final 'lines' array in your response. The order of objects within the response 'lines' array does not strictly need to match the input order, as long as each object correctly contains its 'originalLineIndex', 'chars', and corresponding 'pinyins'.
+    8. Ensure an empty input line (e.g., "5: ") results in an object like { originalLineIndex: 5, chars: [], pinyins: [] }.
 
     Strict JSON Output: Respond ONLY with the JSON object conforming to the provided schema. Do not include explanations, markdown formatting (like \`\`\`json), or any text outside the JSON structure. Ensure the final output is a single, valid JSON object containing the 'lines' array for this chunk.
 
-    Input Text Chunk (Chinese & other chars):
+    Input Text Chunk (Index-Prefixed):
     ---
     ${inputTextChunk}
     ---
@@ -932,33 +770,12 @@ async function streamEnrichPinyinChunk(
 
 	try {
 		// Request setup remains the same
-		const requestBody = {
-			contents: [{ parts: [{ text: prompt }] }],
-			generationConfig: {
-				response_mime_type: "application/json",
-				response_schema: schema, // Use GEMINI_PINYIN_SCHEMA
-				temperature: 0.1
-			},
-			safetySettings: [ // Same safety settings
-				{ category: "HARM_CATEGORY_HARASSMENT", threshold: "BLOCK_NONE" },
-				{ category: "HARM_CATEGORY_HATE_SPEECH", threshold: "BLOCK_NONE" },
-				{ category: "HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold: "BLOCK_NONE" },
-				{ category: "HARM_CATEGORY_DANGEROUS_CONTENT", threshold: "BLOCK_NONE" },
-			]
-		};
-		const requestUrl = `${GEMINI_API_URL_STREAMING}?key=${apiKey}&alt=sse`;
+		const requestBody = { contents: [{ parts: [{ text: prompt }] }], generationConfig: { response_mime_type: "application/json", response_schema: schema, temperature: 0.1 }, safetySettings: [{ category: "HARM_CATEGORY_HARASSMENT", threshold: "BLOCK_NONE" }, { category: "HARM_CATEGORY_HATE_SPEECH", threshold: "BLOCK_NONE" }, { category: "HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold: "BLOCK_NONE" }, { category: "HARM_CATEGORY_DANGEROUS_CONTENT", threshold: "BLOCK_NONE" },] };
+		const requestUrl = `${GEMINI_LITE_API_URL_STREAMING}?key=${apiKey}&alt=sse`;
 		const response = await fetch(requestUrl, { method: 'POST', headers: { 'Content-Type': 'application/json', }, body: JSON.stringify(requestBody), signal: abortSignal });
 
 		// Response validation remains the same
-		if (!response.ok) { // Error handling similar to lyrics processing
-			let errorBodyText = await response.text(); console.error("Gemini Pinyin Enrich Fetch Error Response Body:", errorBodyText);
-			let errorJson = {}; try { errorJson = JSON.parse(errorBodyText); } catch (e) { /* ignore */ }
-			const geminiMessage = errorJson.error?.message || 'Unknown error'; let friendlyMessage = `Gemini Pinyin API error (${response.status} ${response.statusText}). ${geminiMessage}`;
-			if (response.status === 400 && errorBodyText.includes("API_KEY_INVALID")) friendlyMessage = `Invalid Gemini API Key for Pinyin enrichment.`;
-			else if (response.status === 429) friendlyMessage = `Pinyin enrichment rate limit exceeded.`;
-			else if (response.status >= 500) friendlyMessage = `Gemini server error during Pinyin enrichment (${response.status}).`;
-			throw new Error(friendlyMessage);
-		}
+		if (!response.ok) { let errorBodyText = await response.text(); console.error("Gemini Pinyin Enrich Fetch Error Response Body:", errorBodyText); let errorJson = {}; try { errorJson = JSON.parse(errorBodyText); } catch (e) { /* ignore */ } const geminiMessage = errorJson.error?.message || 'Unknown error'; let friendlyMessage = `Gemini Pinyin API error (${response.status} ${response.statusText}). ${geminiMessage}`; if (response.status === 400 && errorBodyText.includes("API_KEY_INVALID")) friendlyMessage = `Invalid Gemini API Key for Pinyin enrichment.`; else if (response.status === 429) friendlyMessage = `Pinyin enrichment rate limit exceeded.`; else if (response.status >= 500) friendlyMessage = `Gemini server error during Pinyin enrichment (${response.status}).`; throw new Error(friendlyMessage); }
 		if (!response.body) throw new Error("Response body is null (Pinyin Enrichment Streaming)");
 
 
@@ -969,93 +786,56 @@ async function streamEnrichPinyinChunk(
 			if (abortSignal.aborted) { reader.cancel('Operation aborted by user'); throw new DOMException('Operation aborted during Pinyin streaming', 'AbortError'); }
 			const { value, done: streamDone } = await reader.read(); done = streamDone;
 			if (value) {
-				currentBuffer += value.replace(/\r/g, '');
-				const messageBoundary = "\n\n"; let boundaryIndex;
-
+				currentBuffer += value.replace(/\r/g, ''); const messageBoundary = "\n\n"; let boundaryIndex;
 				while ((boundaryIndex = currentBuffer.indexOf(messageBoundary)) !== -1) {
-					const message = currentBuffer.substring(0, boundaryIndex);
-					currentBuffer = currentBuffer.substring(boundaryIndex + messageBoundary.length);
-					if (abortSignal.aborted) break;
+					const message = currentBuffer.substring(0, boundaryIndex); currentBuffer = currentBuffer.substring(boundaryIndex + messageBoundary.length); if (abortSignal.aborted) break;
 					const lines = message.split('\n');
-
 					for (const line of lines) {
 						if (line.startsWith('data:')) {
 							const jsonDataChunk = line.substring(5).trim(); if (!jsonDataChunk) continue;
 							try {
 								const chunkData = JSON.parse(jsonDataChunk); // Parse SSE wrapper
 								const textContent = chunkData.candidates?.[0]?.content?.parts?.[0]?.text;
-
 								if (textContent !== undefined && textContent !== null) {
-									accumulatedJsonText += textContent;
-									foundCompleteObjectInCurrentEvent = false; // Reset flag
-									let newlyProcessedPinyinLines = []; // Lines found in this iteration
-
-									// --- *** START: Ported Brace Counting Logic *** ---
+									accumulatedJsonText += textContent; foundCompleteObjectInCurrentEvent = false;
+									let newlyProcessedPinyinLines = []; // Lines found in this iteration - FULL OBJECTS
+									// --- *** Brace Counting Logic (Updated Validation) *** ---
 									while (parsePosition < accumulatedJsonText.length) {
 										const char = accumulatedJsonText[parsePosition];
-
-										if (!inLinesArray) {
-											const linesStartMarker = '"lines":';
-											const windowStart = Math.max(0, parsePosition - linesStartMarker.length - 5);
-											if (accumulatedJsonText.substring(windowStart, parsePosition + 1).includes(linesStartMarker)) {
-												const bracketIndex = accumulatedJsonText.indexOf('[', parsePosition);
-												if (bracketIndex !== -1) {
-													// console.log("Pinyin Stream: Found 'lines': ["); // Debug
-													inLinesArray = true;
-													braceLevel = 0;
-													parsePosition = bracketIndex + 1;
-													continue;
-												}
-											}
-										} else {
-											// Inside "lines" array
-											if (char === '{') {
-												if (braceLevel === 0) {
-													objectStartIndex = parsePosition;
-												}
-												braceLevel++;
-											} else if (char === '}') {
+										if (!inLinesArray) { const linesStartMarker = '"lines":'; const windowStart = Math.max(0, parsePosition - linesStartMarker.length - 5); if (accumulatedJsonText.substring(windowStart, parsePosition + 1).includes(linesStartMarker)) { const bracketIndex = accumulatedJsonText.indexOf('[', parsePosition); if (bracketIndex !== -1) { inLinesArray = true; braceLevel = 0; parsePosition = bracketIndex + 1; continue; } } }
+										else {
+											if (char === '{') { if (braceLevel === 0) { objectStartIndex = parsePosition; } braceLevel++; }
+											else if (char === '}') {
 												if (braceLevel > 0) {
-													braceLevel--;
-													if (braceLevel === 0 && objectStartIndex !== -1) {
-														// Found complete object { pinyins: [...] }
+													braceLevel--; if (braceLevel === 0 && objectStartIndex !== -1) {
 														const objectString = accumulatedJsonText.substring(objectStartIndex, parsePosition + 1);
-														// console.log("Pinyin Stream: Attempt parse:", objectString.substring(0,50)+"..."); // Debug
 														try {
 															const parsedPinyinLine = JSON.parse(objectString);
-
-															// *** SCHEMA VALIDATION FOR PINYIN ***
-															if (parsedPinyinLine && Array.isArray(parsedPinyinLine.pinyins)) {
-																newlyProcessedPinyinLines.push(parsedPinyinLine); // Push the raw { pinyins: [...] } object
+															// *** VALIDATION FOR NEW SCHEMA ***
+															if (parsedPinyinLine &&
+																typeof parsedPinyinLine.originalLineIndex === 'number' &&
+																Array.isArray(parsedPinyinLine.chars) &&
+																Array.isArray(parsedPinyinLine.pinyins) &&
+																parsedPinyinLine.chars.every(c => typeof c === 'string') && // Check char types
+																parsedPinyinLine.pinyins.every(p => p === null || typeof p === 'string')) // Check pinyin types
+															{
+																newlyProcessedPinyinLines.push(parsedPinyinLine); // Push the validated { originalLineIndex, chars, pinyins } object
 																foundCompleteObjectInCurrentEvent = true;
-															} else {
-																console.warn("Pinyin Stream: Parsed object invalid structure:", parsedPinyinLine);
-															}
-														} catch (parseError) {
-															console.warn(`Pinyin Stream: Parse error on supposed complete object (start ${objectStartIndex}, end ${parsePosition}):`, parseError.message, objectString.substring(0, 100) + "...");
-														}
+															} else { console.warn("Pinyin Stream: Parsed object invalid structure or types:", parsedPinyinLine); }
+														} catch (parseError) { console.warn(`Pinyin Stream: Parse error on supposed complete object (start ${objectStartIndex}, end ${parsePosition}):`, parseError.message, objectString.substring(0, 100) + "..."); }
 														objectStartIndex = -1; // Reset
 													}
 												}
-											} else if (char === ']') {
-												if (braceLevel === 0) {
-													// console.log("Pinyin Stream: Found potential end ]"); // Debug
-													inLinesArray = false;
-												}
-											}
-										}
-										parsePosition++;
+											} else if (char === ']') { if (braceLevel === 0) { inLinesArray = false; } }
+										} parsePosition++;
 									} // End while(parsePosition...)
-									// --- *** END: Ported Brace Counting Logic *** ---
-
-									// If new lines were found, send them via callback
+									// --- *** END Brace Counting Logic *** ---
 									if (newlyProcessedPinyinLines.length > 0) {
-										// console.log(`Pinyin Stream: Sending ${newlyProcessedPinyinLines.length} new pinyin lines.`); // Debug
-										// Pass the raw { pinyins: [...] } objects and the global start index
-										onPinyinLinesReceived(newlyProcessedPinyinLines, chunkStartIndex);
-										processedPinyinLineCountInChunk += newlyProcessedPinyinLines.length; // Update count for this chunk
+										// console.log(`Pinyin Stream: Sending ${newlyProcessedPinyinLines.length} new validated pinyin line objects.`); // Debug
+										// Pass the array of { originalLineIndex, chars, pinyins } objects
+										onPinyinLinesReceived(newlyProcessedPinyinLines);
+										processedPinyinLineCountInChunk += newlyProcessedPinyinLines.length;
 									}
-
 								} else { // Handle finish reason, safety etc. (unchanged)
 									const finishReason = chunkData.candidates?.[0]?.finishReason; const safetyRatings = chunkData.candidates?.[0]?.safetyRatings; const promptFeedback = chunkData.promptFeedback;
 									if (promptFeedback?.blockReason) { console.error(`Gemini Pinyin prompt blocked: ${promptFeedback.blockReason}`, promptFeedback); throw new Error(`Gemini blocked the Pinyin request: ${promptFeedback.blockReason}`); }
@@ -1063,50 +843,31 @@ async function streamEnrichPinyinChunk(
 									if (finishReason && finishReason !== 'STOP') { console.warn(`Pinyin stream finished with reason: ${finishReason}`); if (finishReason === 'MAX_TOKENS') finalError = new Error("Pinyin enrichment stopped: Max length."); else if (finishReason === 'SAFETY') finalError = new Error(`Pinyin enrichment stopped due to safety.`); else finalError = new Error(`Pinyin enrichment stopped unexpectedly: ${finishReason}`); }
 									if (finishReason === 'STOP') { fullResponseReceived = true; }
 								}
-							} catch (sseParseError) {
-								console.error(`Error parsing Pinyin SSE chunk:`, sseParseError, `Chunk: "${jsonDataChunk}"`);
-								if (!finalError) finalError = new Error(`Error parsing Pinyin stream: ${sseParseError.message}`);
-							}
+							} catch (sseParseError) { console.error(`Error parsing Pinyin SSE chunk:`, sseParseError, `Chunk: "${jsonDataChunk}"`); if (!finalError) finalError = new Error(`Error parsing Pinyin stream: ${sseParseError.message}`); }
 						}
-					}
-					if (abortSignal.aborted) break;
+					} if (abortSignal.aborted) break;
 				} // End while(messageBoundary)
 			} // End if(value)
 		} // End while(!done)
-
-		// Final check (Optional - brace counting should handle most cases)
-		if (!finalError && fullResponseReceived && objectStartIndex !== -1) {
-			console.warn("Pinyin Stream finished, but parser might be inside an incomplete object (braceLevel:", braceLevel, "start:", objectStartIndex + ")");
-		}
-
-	} catch (error) {
-		if (error.name === 'AbortError') { console.log('Pinyin enrichment stream processing aborted.'); if (!finalError) finalError = error; }
-		else { console.error('!!! Error in streamEnrichPinyinChunk !!!:', error); if (!finalError) finalError = error; }
-	} finally {
-		if (finalError) { onError(finalError); }
-		onComplete();
-	}
+		if (!finalError && fullResponseReceived && objectStartIndex !== -1) { console.warn("Pinyin Stream finished, but parser might be inside an incomplete object (braceLevel:", braceLevel, "start:", objectStartIndex + ")"); }
+	} catch (error) { if (error.name === 'AbortError') { console.log('Pinyin enrichment stream processing aborted.'); if (!finalError) finalError = error; } else { console.error('!!! Error in streamEnrichPinyinChunk !!!:', error); if (!finalError) finalError = error; } } finally { if (finalError) { onError(finalError); } onComplete(); }
 }
 
 /**
  * Coordinates the Pinyin enrichment process after local conversion.
+ * Sends chunks with original line index and chars.
+ * Updates lyrics based on received index, performing sanity checks.
  */
 async function enrichPinyinWithGemini(processedData) {
-	if (!geminiApiKey.value) {
-		console.log("Skipping Pinyin enrichment: No API Key.");
-		return; // No key, nothing to do
-	}
-	if (!processedData || !processedData.lines || processedData.lines.length === 0) {
-		console.log("Skipping Pinyin enrichment: No processed lines data.");
-		return;
-	}
+	if (!geminiApiKey.value) { console.log("Skipping Pinyin enrichment: No API Key."); return; }
+	if (!processedData || !processedData.lines || processedData.lines.length === 0) { console.log("Skipping Pinyin enrichment: No processed lines data."); return; }
 
 	const signal = currentAbortController.value?.signal;
 	if (signal?.aborted) { console.log("Pinyin enrichment aborted before starting."); return; }
 	if (!signal) { console.error("!!! AbortController signal missing in enrichPinyinWithGemini !!!"); errorMessage.value = "Internal error: Missing control signal for Pinyin enrichment."; return; }
 
 	isLoadingEnrichment.value = true;
-	errorMessage.value = ''; // Clear previous general errors during enrichment
+	errorMessage.value = ''; // Clear previous general errors specifically for enrichment
 	enrichmentProgress.value = '(Starting Pinyin enhancement...)';
 	await nextTick();
 
@@ -1114,8 +875,8 @@ async function enrichPinyinWithGemini(processedData) {
 	const totalInputLines = allLines.length;
 	const numChunks = Math.ceil(totalInputLines / ENRICHMENT_CHUNK_SIZE);
 	let overallError = null;
-	let totalLinesAttempted = 0; // Lines sent to API
-	let totalPinyinUpdated = 0; // Count of individual pinyin values updated
+	let totalLinesAttemptedInChunks = 0; // Lines included in chunks sent to API
+	let totalPinyinValuesUpdated = 0; // Count of individual pinyin values actually changed
 
 	try {
 		for (let chunkIndex = 0; chunkIndex < numChunks; chunkIndex++) {
@@ -1131,57 +892,116 @@ async function enrichPinyinWithGemini(processedData) {
 				chars: line.items.map(item => item.char) // Array of chars for this line
 			}));
 
-			totalLinesAttempted += currentChunkLines.length;
+			if (chunkLinesData.length === 0) continue; // Skip empty chunks
+
+			totalLinesAttemptedInChunks += chunkLinesData.length;
 			enrichmentProgress.value = `(Enhancing Pinyin chunk ${chunkIndex + 1}/${numChunks}, Line ${startIndex + 1}...)`;
 			await nextTick();
 
 			await new Promise((resolve, reject) => {
-				// Callback to handle received Pinyin data for the chunk
-				const handleNewPinyinLines = (newPinyinLinesData, chunkStartGlobalIndex) => {
-					// newPinyinLinesData is an array of { pinyins: [...] }
+				// *** UPDATED Callback to handle received Pinyin data ***
+				// newPinyinLinesData is an array of { originalLineIndex, chars, pinyins }
+				// *** UPDATED Callback to handle received Pinyin data ***
+				// newPinyinLinesData is an array of { originalLineIndex, chars, pinyins }
+				const handleNewPinyinLines = (newPinyinLinesData) => {
 					if (signal.aborted) return;
 
-					newPinyinLinesData.forEach((pinyinLineData, indexInChunk) => {
-						const globalLineIndex = chunkStartGlobalIndex + indexInChunk;
-						if (globalLineIndex >= allLines.length) {
+					newPinyinLinesData.forEach((pinyinLineData) => {
+						const globalLineIndex = pinyinLineData.originalLineIndex;
+						const receivedChars = pinyinLineData.chars; // Array of chars from Gemini (might lack spaces)
+						const receivedPinyins = pinyinLineData.pinyins; // Array of pinyin from Gemini
+
+						if (globalLineIndex < 0 || globalLineIndex >= allLines.length) {
 							console.warn(`Pinyin Enrichment: Received data for index ${globalLineIndex} which is out of bounds (${allLines.length}).`);
 							return;
 						}
 
 						const targetLine = processedLyrics.value?.lines?.[globalLineIndex]; // Access reactive ref directly
-						const receivedPinyins = pinyinLineData.pinyins;
 
-						if (targetLine && targetLine.items && receivedPinyins) {
-							if (targetLine.items.length !== receivedPinyins.length) {
-								console.warn(`Pinyin Enrichment Mismatch: Line ${globalLineIndex}: Expected ${targetLine.items.length} pinyins, received ${receivedPinyins.length}. Skipping update for this line.`);
-							} else {
-								for (let i = 0; i < targetLine.items.length; i++) {
-									// Update pinyin if it's not null (Gemini provides null for non-Chinese)
-									// AND if it's different from the current one (avoid unnecessary reactivity triggers)
-									if (receivedPinyins[i] !== null && targetLine.items[i].pinyin !== receivedPinyins[i]) {
-										targetLine.items[i].pinyin = receivedPinyins[i];
-										totalPinyinUpdated++;
-									} else if (receivedPinyins[i] === null && targetLine.items[i].pinyin !== null && !CHINESE_REGEX.test(targetLine.items[i].char)) {
-										// If Gemini returns null for a non-Chinese char that locally might have had something, reset it
-										targetLine.items[i].pinyin = null;
-									}
-								}
-							}
-						} else {
-							console.warn(`Pinyin Enrichment: Target line ${globalLineIndex} or its items/received pinyins invalid.`);
+						// Basic validation
+						if (!targetLine || !targetLine.items || !receivedChars || !receivedPinyins) {
+							console.warn(`Pinyin Enrichment: Target line ${globalLineIndex} or its items/received data invalid.`);
+							return;
 						}
+						if (receivedChars.length !== receivedPinyins.length) {
+							console.warn(`Pinyin Enrichment Mismatch: Line ${globalLineIndex}. Received chars length (${receivedChars.length}) != received pinyins length (${receivedPinyins.length}). Skipping update.`);
+							return;
+						}
+
+						const targetItems = targetLine.items; // Array of { char, pinyin } including spaces
+
+						// --- **NEW** Whitespace-Tolerant Comparison and Update Logic ---
+
+						// 1. Filter out whitespace to compare core content
+						const targetCharsNoSpaces = targetItems.map(item => item.char).filter(char => char.trim() !== '');
+						const receivedCharsNoSpaces = receivedChars.filter(char => char.trim() !== '');
+
+						// 2. Compare non-whitespace content
+						if (targetCharsNoSpaces.length !== receivedCharsNoSpaces.length ||
+							JSON.stringify(targetCharsNoSpaces) !== JSON.stringify(receivedCharsNoSpaces)) {
+							console.warn(`Pinyin Enrichment Sanity Fail (Non-Whitespace): Line ${globalLineIndex}. Non-space chars mismatch. Skipping update.\nTarget (${targetCharsNoSpaces.length}): ${targetCharsNoSpaces.join('')}\nReceived (${receivedCharsNoSpaces.length}): ${receivedCharsNoSpaces.join('')}`);
+							return; // Fundamental mismatch, cannot proceed safely
+						}
+
+						// 3. Align and Update Pinyin (Iterate through TARGET, match with RECEIVED non-space items)
+						let receivedNonSpaceIndex = 0; // Pointer for receivedChars/receivedPinyins (skipping spaces)
+						for (let targetIndex = 0; targetIndex < targetItems.length; targetIndex++) {
+							const currentTargetItem = targetItems[targetIndex];
+
+							if (currentTargetItem.char.trim() === '') {
+								// It's a space in our target data. Ensure its pinyin remains null.
+								if (currentTargetItem.pinyin !== null) {
+									// This shouldn't happen if local conversion was correct, but enforce it.
+									currentTargetItem.pinyin = null;
+								}
+								continue; // Move to the next target character
+							}
+
+							// It's a non-space character in our target data.
+							// Find the corresponding non-space character and pinyin in the received data.
+							// We need to advance receivedNonSpaceIndex until we find the next non-space item in receivedChars.
+							while (receivedNonSpaceIndex < receivedChars.length && receivedChars[receivedNonSpaceIndex].trim() === '') {
+								receivedNonSpaceIndex++;
+							}
+
+							// Check if we ran out of received non-space characters prematurely
+							if (receivedNonSpaceIndex >= receivedChars.length) {
+								console.warn(`Pinyin Enrichment Alignment Error: Line ${globalLineIndex}. Ran out of received non-space characters while processing target index ${targetIndex}.`);
+								break; // Stop processing this line
+							}
+
+							// We have a corresponding non-space character and pinyin
+							const newPinyin = receivedPinyins[receivedNonSpaceIndex];
+							const currentPinyin = currentTargetItem.pinyin;
+							const isChineseChar = CHINESE_REGEX.test(currentTargetItem.char);
+
+							// Update logic (same as before, but applied to the correctly aligned item)
+							if (isChineseChar && newPinyin !== null && currentPinyin !== newPinyin) {
+								currentTargetItem.pinyin = newPinyin;
+								totalPinyinValuesUpdated++;
+							} else if (!isChineseChar && newPinyin === null && currentPinyin !== null) {
+								currentTargetItem.pinyin = null;
+							}
+
+							// Advance the pointer for the received non-space data
+							receivedNonSpaceIndex++;
+						}
+						// --- End Whitespace-Tolerant Logic ---
+
 					});
-					// Update progress based on lines attempted
-					enrichmentProgress.value = `(Enhancing Pinyin chunk ${chunkIndex + 1}/${numChunks}, ~${Math.round((totalLinesAttempted / totalInputLines) * 100)}%)`;
-					nextTick(); // Allow UI to potentially update incrementally
+					// Update progress (unchanged)
+					const progressPercent = totalInputLines > 0 ? Math.round((totalLinesAttemptedInChunks / totalInputLines) * 100) : 0;
+					enrichmentProgress.value = `(Enhancing Pinyin chunk ${chunkIndex + 1}/${numChunks}, ~${progressPercent}%)`;
+					nextTick(); // Allow UI update
 				};
 
 				// Error handling for this chunk
 				const handleStreamError = (error) => {
 					if (error.name !== 'AbortError') {
 						console.error(`Error during Pinyin enrichment (Chunk ${chunkIndex + 1}):`, error);
-						errorMessage.value = `Pinyin enhancement error: ${error.message}`; // Set specific error
-						overallError = error;
+						// Set specific enrichment error message
+						errorMessage.value = `Pinyin enhancement error: ${error.message}`;
+						overallError = error; // Store the first critical error
 						enrichmentProgress.value = `(Error in Pinyin Chunk ${chunkIndex + 1})`;
 						reject(error); // Reject promise on error
 					} else {
@@ -1198,18 +1018,18 @@ async function enrichPinyinWithGemini(processedData) {
 				streamEnrichPinyinChunk(
 					chunkLinesData,
 					geminiApiKey.value,
-					GEMINI_PINYIN_SCHEMA,
+					GEMINI_PINYIN_SCHEMA, // Use the UPDATED schema
 					signal,
-					handleNewPinyinLines,
+					handleNewPinyinLines, // Use the UPDATED handler
 					handleStreamError,
 					handleStreamComplete
 				);
 			});
 		}
 
-	} catch (error) { // Catch errors from Promise reject
-		if (error.name !== 'AbortError' && !overallError) { // Only log if not already handled
-			console.error('!!! Overall error during Pinyin enrichment !!!:', error);
+	} catch (error) { // Catch errors from Promise reject (e.g., from handleStreamError)
+		if (error.name !== 'AbortError' && !overallError) {
+			console.error('!!! Overall error during Pinyin enrichment coordination !!!:', error);
 			if (!errorMessage.value) errorMessage.value = `Unexpected error during Pinyin enrichment: ${error.message}`;
 			overallError = error;
 		} else if (error.name === 'AbortError' && !overallError) {
@@ -1220,11 +1040,14 @@ async function enrichPinyinWithGemini(processedData) {
 		isLoadingEnrichment.value = false;
 		if (overallError?.name === 'AbortError' || signal.aborted) {
 			enrichmentProgress.value = '(Pinyin enhancement Cancelled)';
+			// Keep potential specific error message if one occurred *before* the abort
 		} else if (overallError) {
 			enrichmentProgress.value = `(Pinyin enhancement finished with error)`;
-			// Keep error message displayed
+			// Keep the specific errorMessage already set
 		} else {
-			enrichmentProgress.value = `(Pinyin enhancement Complete - ${totalPinyinUpdated} updates)`;
+			enrichmentProgress.value = `(Pinyin enhancement Complete - ${totalPinyinValuesUpdated} updates)`;
+			// Clear *only* if successful and no general error message exists
+			if (!errorMessage.value) errorMessage.value = '';
 		}
 		// Clear progress message after a delay, unless it was an error/cancel
 		setTimeout(() => {
@@ -1233,7 +1056,7 @@ async function enrichPinyinWithGemini(processedData) {
 				enrichmentProgress.value = '';
 			}
 		}, 5000);
-		// Don't clear errorMessage here if enrichment failed
+		// Don't automatically clear errorMessage here if enrichment failed
 	}
 }
 
@@ -1244,159 +1067,74 @@ async function handleUserTriggerSearch() {
 }
 
 async function handleSearch(skipGuessing = false) {
-	// --- Reset State ---
-	const currentQuery = searchQuery.value.trim();
-	if (!currentQuery) return;
-
+	// Implementation unchanged...
+	const currentQuery = searchQuery.value.trim(); if (!currentQuery) return;
 	abortCurrentOperation('New search started');
-	errorMessage.value = '';
-	noResultsFoundMessage.value = '';
-	searchResults.value = [];
-	selectedSong.value = null;
-	processedLyrics.value = null;
-	originalSearchQuery.value = '';
-	guessedSearchQuery.value = '';
-	// isLoadingEnrichment/enrichmentProgress reset by abort
-
-	const controller = new AbortController();
-	currentAbortController.value = controller;
-	const signal = controller.signal;
-
-	let queryForLRCLib = currentQuery;
-	let finalGuessedDisplayQuery = null;
-
-	// --- Guessing / Query Prep ---
+	errorMessage.value = ''; noResultsFoundMessage.value = ''; searchResults.value = []; selectedSong.value = null; processedLyrics.value = null; originalSearchQuery.value = ''; guessedSearchQuery.value = '';
+	const controller = new AbortController(); currentAbortController.value = controller; const signal = controller.signal;
+	let queryForLRCLib = currentQuery; let finalGuessedDisplayQuery = null;
 	try {
-		isLoadingGuess.value = true; // Assume guess might happen initially
-		await nextTick(); // Allow UI update
-
+		isLoadingGuess.value = true; await nextTick();
 		if (skipGuessing || CHINESE_REGEX.test(currentQuery)) {
-			// Implementation unchanged...
-			isLoadingGuess.value = false;
-			console.log("Query contains Chinese characters. Converting to Traditional for search.");
-			try {
-				await initializeOpenCC('cn2t');
-				if (openccS2TConverter) { queryForLRCLib = await openccS2TConverter(currentQuery); console.log("Converted Chinese query to Traditional:", queryForLRCLib); }
-				else { console.warn("CN->T converter not available, searching with original Chinese query."); queryForLRCLib = currentQuery; }
-			} catch (err) { console.error("Error during CN->T conversion:", err); queryForLRCLib = currentQuery; }
+			isLoadingGuess.value = false; console.log("Query contains Chinese chars. Converting to Trad."); try { await initializeOpenCC('cn2t'); if (openccS2TConverter) { queryForLRCLib = await openccS2TConverter(currentQuery); console.log("Converted Chinese query to Trad:", queryForLRCLib); } else { console.warn("CN->T converter unavailable, searching original."); queryForLRCLib = currentQuery; } } catch (err) { console.error("Error during CN->T conversion:", err); queryForLRCLib = currentQuery; }
 		} else if (geminiApiKey.value) {
-			// Implementation unchanged...
-			const guessResult = await getChineseTitleArtistGuess(currentQuery, geminiApiKey.value, signal);
-			isLoadingGuess.value = false;
-			if (signal.aborted || guessResult.aborted) { throw new DOMException('Search aborted during query guess', 'AbortError'); }
-			const { guessedTitle, guessedArtist, originalQuery } = guessResult;
-			let combinedGuess = '';
-			if (guessedTitle) combinedGuess = guessedTitle;
-			else if (guessedArtist) combinedGuess = guessedArtist;
-			if (combinedGuess) {
-				finalGuessedDisplayQuery = combinedGuess; queryForLRCLib = combinedGuess; originalSearchQuery.value = originalQuery; guessedSearchQuery.value = finalGuessedDisplayQuery;
-				console.log(`Using guessed query for search: "${queryForLRCLib}" (Original: "${originalSearchQuery.value}")`);
-			} else { console.log("No guess made by Gemini. Searching with original non-Chinese query."); queryForLRCLib = currentQuery; originalSearchQuery.value = ''; guessedSearchQuery.value = ''; }
-		} else {
-			// Implementation unchanged...
-			isLoadingGuess.value = false; console.log("No Chinese characters, no API key. Searching directly with original query."); queryForLRCLib = currentQuery; originalSearchQuery.value = ''; guessedSearchQuery.value = '';
-		}
-
-		// --- Search Execution ---
+			const guessResult = await getChineseTitleArtistGuess(currentQuery, geminiApiKey.value, signal); isLoadingGuess.value = false; if (signal.aborted || guessResult.aborted) { throw new DOMException('Search aborted during query guess', 'AbortError'); } const { guessedTitle, guessedArtist, originalQuery } = guessResult; let combinedGuess = ''; if (guessedTitle) combinedGuess = guessedTitle; else if (guessedArtist) combinedGuess = guessedArtist; if (combinedGuess) { finalGuessedDisplayQuery = combinedGuess; queryForLRCLib = combinedGuess; originalSearchQuery.value = originalQuery; guessedSearchQuery.value = finalGuessedDisplayQuery; console.log(`Using guessed query: "${queryForLRCLib}" (Original: "${originalSearchQuery.value}")`); } else { console.log("No guess made by Gemini. Searching original."); queryForLRCLib = currentQuery; originalSearchQuery.value = ''; guessedSearchQuery.value = ''; }
+		} else { isLoadingGuess.value = false; console.log("No Chinese chars, no API key. Searching original."); queryForLRCLib = currentQuery; originalSearchQuery.value = ''; guessedSearchQuery.value = ''; }
 		lastSearchedQuery.value = queryForLRCLib;
 		const url = new URL(window.location); url.searchParams.delete('song'); url.searchParams.set('q', queryForLRCLib); history.pushState({ query: queryForLRCLib }, '', url);
-
-		if (!signal.aborted) {
-			await searchSongs(queryForLRCLib); // Sets isLoadingSearch
-		} else {
-			throw new DOMException('Search aborted before LRCLib call', 'AbortError');
-		}
-
-	} catch (error) {
-		// Error handling unchanged...
-		if (error.name === 'AbortError') { console.log("HandleSearch caught abort signal."); }
-		else { console.error("Error during handleSearch logic:", error); errorMessage.value = `Search preparation error: ${error.message}`; }
-		isLoadingGuess.value = false; isLoadingSearch.value = false;
-	} finally {
-		// Cleanup unchanged...
-		if (currentAbortController.value && currentAbortController.value.signal === signal) { currentAbortController.value = null; isLoadingGuess.value = false; }
-	}
+		if (!signal.aborted) { await searchSongs(queryForLRCLib); } else { throw new DOMException('Search aborted before LRCLib call', 'AbortError'); }
+	} catch (error) { if (error.name === 'AbortError') { console.log("HandleSearch caught abort signal."); } else { console.error("Error during handleSearch logic:", error); errorMessage.value = `Search preparation error: ${error.message}`; } isLoadingGuess.value = false; isLoadingSearch.value = false; } finally { if (currentAbortController.value && currentAbortController.value.signal === signal) { currentAbortController.value = null; isLoadingGuess.value = false; } }
 }
 
 function searchOriginalQuery() {
 	// Implementation unchanged...
-	if (originalSearchQuery.value) {
-		console.log("Searching for original query:", originalSearchQuery.value); searchQuery.value = originalSearchQuery.value; const originalQueryVal = originalSearchQuery.value;
-		originalSearchQuery.value = ''; guessedSearchQuery.value = ''; noResultsFoundMessage.value = ''; handleSearch(true);
-	}
+	if (originalSearchQuery.value) { console.log("Searching for original query:", originalSearchQuery.value); searchQuery.value = originalSearchQuery.value; const originalQueryVal = originalSearchQuery.value; originalSearchQuery.value = ''; guessedSearchQuery.value = ''; noResultsFoundMessage.value = ''; handleSearch(true); }
 }
 
 async function selectSong(songResult, isInitialLoad = false) {
 	console.log('selectSong called for:', songResult?.trackName ?? `ID ${songResult?.id}`, `isInitialLoad: ${isInitialLoad}`);
 
-	// --- Initial Checks and Abort ---
+	// Initial Checks and Abort
 	if (!songResult || songResult.id === undefined || songResult.id === null) { console.error("selectSong called with invalid songResult:", songResult); errorMessage.value = "Cannot select invalid song."; return; }
 	if (isLoadingLyrics.value || isLoadingConversion.value || isLoadingSearch.value || isLoadingGuess.value || isLoadingEnrichment.value) { console.warn('selectSong blocked by loading state.'); return; }
 	if (!isInitialLoad && selectedSong.value?.id === songResult.id) { console.warn('Duplicate song selection blocked.'); searchResults.value = []; return; }
 	abortCurrentOperation('New song selected or loaded');
 
-	// --- Reset State (Partial) ---
-	errorMessage.value = ''; // Clear previous errors first
-	conversionProgress.value = '';
-	enrichmentProgress.value = '';
+	// Reset State (Partial)
+	errorMessage.value = ''; conversionProgress.value = ''; enrichmentProgress.value = '';
 
-	// --- Set Selected Song ---
+	// Set Selected Song
 	selectedSong.value = { id: songResult.id, trackName: songResult.trackName || "Loading...", artistName: songResult.artistName || "", albumName: songResult.albumName || "", duration: songResult.duration || 0, instrumental: songResult.isInstrumental ?? false };
 	const songId = selectedSong.value.id;
 
-	// --- Update URL (Conditional) ---
+	// Update URL (Conditional)
 	if (!isInitialLoad) { const url = new URL(window.location); url.searchParams.set('song', String(songId)); url.searchParams.delete('q'); history.pushState({ song: songId }, '', url); }
 	else { const url = new URL(window.location); if (url.searchParams.get('song') !== String(songId)) { url.searchParams.set('song', String(songId)); url.searchParams.delete('q'); history.replaceState({ song: songId }, '', url); } }
 
-	// --- Reset Lyrics and Loading Flags ---
-	processedLyrics.value = null;
-	isLoadingLyrics.value = false;
-	isLoadingConversion.value = false;
-	isLoadingEnrichment.value = false; // Reset enrichment flag
+	// Reset Lyrics and Loading Flags
+	processedLyrics.value = null; isLoadingLyrics.value = false; isLoadingConversion.value = false; isLoadingEnrichment.value = false;
 
-	// --- ***** CACHE CHECK ***** ---
+	// CACHE CHECK
 	let lyricsLoadedFromCache = false;
-	const hasCachedLyrics = songResult.processedLyricsData && !songResult.isInstrumental; // Use songResult's instrumental status for check
+	const hasCachedLyrics = songResult.processedLyricsData && !songResult.isInstrumental;
 	const isCachedInstrumental = songResult.hasOwnProperty('isInstrumental') && songResult.isInstrumental;
-
 	if (hasCachedLyrics) {
 		console.log(`Attempting to load lyrics for song ${songId} from history cache.`);
-		try {
-			processedLyrics.value = structuredClone(toRaw(songResult.processedLyricsData));
-			lyricsLoadedFromCache = true;
-			const index = searchHistory.value.findIndex(item => item.id === songId);
-			if (index > -1) { const itemToMove = searchHistory.value.splice(index, 1)[0]; searchHistory.value.unshift(itemToMove); }
-			console.log(`Successfully loaded lyrics for song ${songId} from cache.`);
-			// *** Potential: Trigger enrichment even for cached data if desired? ***
-			// if (processedLyrics.value?.isChinese && geminiApiKey.value) {
-			//     console.log("Triggering Pinyin enrichment for cached lyrics...");
-			//     enrichPinyinWithGemini(processedLyrics.value); // Run in background, don't await
-			// }
-		} catch (e) { console.error("Failed to clone lyrics from history cache:", e); processedLyrics.value = null; errorMessage.value = "Error loading lyrics from cache. Refetching..."; /* Allow fall-through */ }
-	} else if (isCachedInstrumental) {
-		console.log(`Song ${songId} identified as instrumental from history/initial data.`);
-		processedLyrics.value = null; lyricsLoadedFromCache = true;
-		const index = searchHistory.value.findIndex(item => item.id === songId);
-		if (index > -1) { const itemToMove = searchHistory.value.splice(index, 1)[0]; searchHistory.value.unshift(itemToMove); }
-	}
+		try { processedLyrics.value = structuredClone(toRaw(songResult.processedLyricsData)); lyricsLoadedFromCache = true; const index = searchHistory.value.findIndex(item => item.id === songId); if (index > -1) { const itemToMove = searchHistory.value.splice(index, 1)[0]; searchHistory.value.unshift(itemToMove); } console.log(`Successfully loaded lyrics for song ${songId} from cache.`); } catch (e) { console.error("Failed to clone lyrics from history cache:", e); processedLyrics.value = null; errorMessage.value = "Error loading lyrics from cache. Refetching..."; }
+	} else if (isCachedInstrumental) { console.log(`Song ${songId} identified as instrumental from history/initial data.`); processedLyrics.value = null; lyricsLoadedFromCache = true; const index = searchHistory.value.findIndex(item => item.id === songId); if (index > -1) { const itemToMove = searchHistory.value.splice(index, 1)[0]; searchHistory.value.unshift(itemToMove); } }
 
-	// --- Fetch ONLY if not loaded from cache ---
+	// Fetch ONLY if not loaded from cache
 	if (!lyricsLoadedFromCache) {
 		console.log(`Lyrics for song ${songId} not in cache or fetch needed. Fetching...`);
 		isLoadingLyrics.value = true;
-
-		const controller = new AbortController();
-		currentAbortController.value = controller;
-		const signal = controller.signal;
+		const controller = new AbortController(); currentAbortController.value = controller; const signal = controller.signal;
+		let overallEnrichmentError = null; // Track enrichment error separately
 
 		try {
 			const lyricsData = await getLyrics(songId, signal);
-
 			if (signal.aborted || lyricsData?.aborted) throw new DOMException('Aborted', 'AbortError');
 			isLoadingLyrics.value = false;
 			if (lyricsData === null) throw new Error(errorMessage.value || "Failed to retrieve lyrics data.");
-
-			// --- Update Song Details & Process Lyrics (Post-Fetch) ---
 			if (selectedSong.value?.id !== songId) { console.warn("Selection changed during lyrics fetch. Discarding."); return; }
 			selectedSong.value = { ...selectedSong.value, trackName: lyricsData.trackName || selectedSong.value.trackName, artistName: lyricsData.artistName || selectedSong.value.artistName, albumName: lyricsData.albumName || selectedSong.value.albumName, duration: lyricsData.duration || selectedSong.value.duration, instrumental: lyricsData.instrumental || false };
 			const currentSongIsInstrumental = selectedSong.value.instrumental;
@@ -1405,68 +1143,76 @@ async function selectSong(songResult, isInitialLoad = false) {
 				console.log("Track is instrumental (post-fetch):", selectedSong.value.trackName);
 				processedLyrics.value = null;
 				addToHistory(selectedSong.value, true, null); // Add/update history as instrumental
-
 			} else if (lyricsData.plainLyrics) {
-				const plainLyrics = lyricsData.plainLyrics.trim(); // Trim whitespace
-				if (!plainLyrics) { // Handle case where plainLyrics exists but is empty
+				const plainLyrics = lyricsData.plainLyrics.trim();
+				if (!plainLyrics) {
 					console.log("Plain lyrics text is empty after trim:", selectedSong.value.trackName);
 					processedLyrics.value = null;
 					errorMessage.value = 'Lyrics text is empty for this song.';
-					addToHistory(selectedSong.value, false, null); // Add to history as having no lyrics
+					addToHistory(selectedSong.value, false, null);
 				} else {
 					const isChinese = CHINESE_REGEX.test(plainLyrics);
-
 					if (isChinese) {
-						isLoadingConversion.value = true;
-						conversionProgress.value = '(Attempting local conversion...)';
-						errorMessage.value = ''; // Clear previous error
-						await nextTick();
+						isLoadingConversion.value = true; conversionProgress.value = '(Attempting local conversion...)'; errorMessage.value = ''; await nextTick();
 						let localResult = null;
 						try { localResult = await tryLocalConversion(plainLyrics); }
 						catch (localErr) { if (localErr.name === 'AbortError') throw localErr; else localResult = null; }
-
 						if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
-						if (selectedSong.value?.id !== songId) return; // Check again
+						if (selectedSong.value?.id !== songId) return;
 
 						if (localResult) {
-							isLoadingConversion.value = false; // Local conversion done
-							processedLyrics.value = localResult; // Show local results immediately
+							isLoadingConversion.value = false;
+							processedLyrics.value = localResult;
 							conversionProgress.value = '(Local processing complete)';
-							await nextTick(); // Ensure UI updates with local pinyin
+							await nextTick();
+
+							// *** ADD TO HISTORY IMMEDIATELY AFTER LOCAL CONVERSION ***
+							console.log("Adding/Updating history with local conversion results.");
+							addToHistory(selectedSong.value, false, processedLyrics.value);
 
 							// *** Start ENRICHMENT if key available ***
 							if (geminiApiKey.value && !signal.aborted) {
 								console.log("Starting background Pinyin enrichment...");
 								try {
-									await enrichPinyinWithGemini(processedLyrics.value); // Await completion
-									console.log("Pinyin enrichment process finished.");
-									// History is updated after enrichment completes (or fails)
+									// Await enrichment completion before potentially updating history state
+									await enrichPinyinWithGemini(processedLyrics.value); // This might throw or set its own error message
+									// Check for errors potentially set *during* enrichment
+									if (errorMessage.value && errorMessage.value.startsWith('Pinyin enhancement error:')) {
+										throw new Error(errorMessage.value); // Propagate enrichment-specific error
+									}
+									console.log("Pinyin enrichment process finished successfully.");
 								} catch (enrichError) {
+									overallEnrichmentError = enrichError; // Capture error
 									if (enrichError.name !== 'AbortError') {
 										console.error("Error during Pinyin enrichment:", enrichError);
-										// Keep existing errorMessage from enrichment function
+										// Keep enrichment error message if set, otherwise set a general one
+										if (!errorMessage.value || !errorMessage.value.startsWith('Pinyin enhancement error:')) {
+											errorMessage.value = `Pinyin enrichment failed: ${enrichError.message}`;
+										}
 									} else {
 										console.log("Pinyin enrichment aborted.");
 									}
+								} finally {
+									// *** UPDATE HISTORY ONLY ON SUCCESSFUL ENRICHMENT ***
+									// Check enrichment didn't error, wasn't aborted, and we're still on the same song
+									if (selectedSong.value?.id === songId && !signal.aborted && !overallEnrichmentError) {
+										console.log("Updating history after successful enrichment.");
+										// Use the potentially modified processedLyrics.value
+										addToHistory(selectedSong.value, false, processedLyrics.value);
+									} else {
+										console.log("Skipping history update after enrichment due to abort/error/song change.");
+									}
 								}
-								// Regardless of enrichment success/failure, save the current state
-								addToHistory(selectedSong.value, false, processedLyrics.value);
-
-							} else {
-								// No enrichment needed/possible, save local result to history
-								console.log("Skipping enrichment, saving local results to history.");
-								addToHistory(selectedSong.value, false, processedLyrics.value);
 							}
-
+							// No 'else' needed here for history, already added initial version above
 						} else { // Local conversion failed, use Gemini fallback
-							isLoadingConversion.value = true; // Keep true for Gemini fallback
-							conversionProgress.value = '(Using cloud conversion...)'; await nextTick();
-							// Add basic history entry now, watcher will update later
+							isLoadingConversion.value = true; conversionProgress.value = '(Using cloud conversion...)'; await nextTick();
+							// Add basic entry now for fallback case, watcher will update later
 							if (!searchHistory.value.some(item => item.id === songId)) {
 								addToHistory(selectedSong.value, false, null);
 							}
-							await convertChineseLyricsViaGemini(plainLyrics); // This sets isLoadingConversion=false inside
-							// Watcher handles history update for fallback case
+							await convertChineseLyricsViaGemini(plainLyrics);
+							// Watcher handles history update for fallback case AFTER conversion finishes
 						}
 					} else { // Non-Chinese lyrics
 						if (selectedSong.value?.id !== songId) return;
@@ -1474,234 +1220,230 @@ async function selectSong(songResult, isInitialLoad = false) {
 						addToHistory(selectedSong.value, false, processedLyrics.value);
 					}
 				}
-
 			} else { // No plainLyrics text returned
 				if (selectedSong.value?.id !== songId) return;
 				console.log("No plain lyrics text found (post-fetch):", selectedSong.value.trackName);
-				processedLyrics.value = null;
-				errorMessage.value = 'Lyrics text not found for this song.';
+				processedLyrics.value = null; errorMessage.value = 'Lyrics text not found for this song.';
 				addToHistory(selectedSong.value, false, null); // Add to history as having no lyrics
 			}
-
 		} catch (error) {
 			if (error.name !== 'AbortError') {
 				console.error("Error during song selection fetch/processing:", error);
 				if (selectedSong.value?.id === songId) {
 					errorMessage.value = `Error selecting song: ${error.message}`;
-					if (!searchHistory.value.some(item => item.id === songId)) { addToHistory(selectedSong.value, selectedSong.value.instrumental); }
-					selectedSong.value = null; const url = new URL(window.location); url.searchParams.delete('song'); history.replaceState(null, '', url);
+					// Maybe add a basic history entry on critical fetch errors if desired
+					if (!searchHistory.value.some(item => item.id === songId)) {
+						console.warn("Adding basic history entry due to fetch/processing error.");
+						addToHistory(selectedSong.value, selectedSong.value.instrumental ?? false, null);
+					}
+					selectedSong.value = null;
+					const url = new URL(window.location);
+					url.searchParams.delete('song');
+					history.replaceState(null, '', url);
 				}
-			} else { console.log("Song selection fetch/process aborted."); if (selectedSong.value?.id === songId) { selectedSong.value = null; } }
-			if (selectedSong.value?.id === songId || !selectedSong.value) { isLoadingLyrics.value = false; isLoadingConversion.value = false; isLoadingEnrichment.value = false; conversionProgress.value = ''; enrichmentProgress.value = ''; if (error.name === 'AbortError') processedLyrics.value = null; }
+			} else {
+				console.log("Song selection fetch/process aborted.");
+				if (selectedSong.value?.id === songId) { selectedSong.value = null; }
+			}
+			if (selectedSong.value?.id === songId || !selectedSong.value) {
+				isLoadingLyrics.value = false;
+				isLoadingConversion.value = false;
+				isLoadingEnrichment.value = false;
+				conversionProgress.value = '';
+				enrichmentProgress.value = '';
+				if (error.name === 'AbortError') processedLyrics.value = null;
+			}
 		} finally {
-			if (currentAbortController.value && currentAbortController.value.signal === signal) { currentAbortController.value = null; if (selectedSong.value?.id === songId) { isLoadingLyrics.value = false; } }
+			if (currentAbortController.value && currentAbortController.value.signal === signal) {
+				currentAbortController.value = null;
+				if (selectedSong.value?.id === songId) { isLoadingLyrics.value = false; }
+			}
 		}
 	} else { // Loaded from cache
 		console.log(`Finished loading song ${songId} from cache.`);
-		isLoadingLyrics.value = false; isLoadingConversion.value = false; isLoadingEnrichment.value = false;
-		await nextTick();
-		// scrollToTop(); // Optional
+		isLoadingLyrics.value = false; isLoadingConversion.value = false; isLoadingEnrichment.value = false; await nextTick();
 	}
 } // End selectSong
 
 
 async function refreshLyrics() {
-	if (!selectedSong.value || isLoadingLyrics.value || isLoadingConversion.value || isLoadingGuess.value || isLoadingSearch.value || isLoadingEnrichment.value) {
-		return;
-	}
-
-	const songToRefresh = { ...selectedSong.value };
-	const songId = songToRefresh.id;
-
+	if (!selectedSong.value || isLoadingLyrics.value || isLoadingConversion.value || isLoadingGuess.value || isLoadingSearch.value || isLoadingEnrichment.value) return;
+	const songToRefresh = { ...selectedSong.value }; const songId = songToRefresh.id;
 	abortCurrentOperation('Refreshing lyrics');
-
 	console.log("Refreshing lyrics for:", songToRefresh.trackName);
 
-	// --- Reset State ---
+	// Reset State
 	originalSearchQuery.value = ''; guessedSearchQuery.value = ''; noResultsFoundMessage.value = '';
 	processedLyrics.value = null; errorMessage.value = ''; isLoadingLyrics.value = true; isLoadingConversion.value = false; isLoadingEnrichment.value = false; conversionProgress.value = ''; enrichmentProgress.value = '';
 
-	const controller = new AbortController();
-	currentAbortController.value = controller;
-	const signal = controller.signal;
+	const controller = new AbortController(); currentAbortController.value = controller; const signal = controller.signal;
+	let overallEnrichmentError = null; // Track enrichment error separately
+
+	// *** REMOVE OLD HISTORY ITEM ***
+	const oldHistoryIndex = searchHistory.value.findIndex(item => item.id === songId);
+	if (oldHistoryIndex > -1) {
+		console.log(`Removing old history item for ${songId} before refresh.`);
+		searchHistory.value.splice(oldHistoryIndex, 1);
+	}
 
 	try {
 		const lyricsData = await getLyrics(songId, signal);
-
 		if (signal.aborted || lyricsData?.aborted) throw new DOMException('Aborted', 'AbortError');
 		isLoadingLyrics.value = false;
 		if (lyricsData === null) throw new Error(errorMessage.value || "Failed to retrieve refreshed lyrics data.");
-		if (selectedSong.value?.id !== songId) { console.warn("Selection changed during refresh. Discarding refreshed data."); return; }
-
-		// Update instrumental status
+		if (selectedSong.value?.id !== songId) { console.warn("Selection changed during refresh. Discarding."); return; }
 		selectedSong.value.instrumental = lyricsData.instrumental || false;
 		const refreshedIsInstrumental = selectedSong.value.instrumental;
 
-		// Remove old history before adding updated
-		const oldHistoryIndex = searchHistory.value.findIndex(item => item.id === songId);
-		if (oldHistoryIndex > -1) searchHistory.value.splice(oldHistoryIndex, 1);
-
-		// --- Process Refreshed Lyrics ---
+		// Process Refreshed Lyrics
 		if (refreshedIsInstrumental) {
 			console.log("Track is now instrumental after refresh:", songToRefresh.trackName);
 			processedLyrics.value = null;
-			addToHistory(selectedSong.value, true, null);
-
+			addToHistory(selectedSong.value, true, null); // Add back as instrumental
 		} else if (lyricsData.plainLyrics) {
 			const plainLyrics = lyricsData.plainLyrics.trim();
-			if (!plainLyrics) { // Handle empty lyrics on refresh
+			if (!plainLyrics) {
 				console.log("Refreshed plain lyrics text is empty after trim:", selectedSong.value.trackName);
 				processedLyrics.value = null;
 				errorMessage.value = 'Refreshed lyrics text is empty for this song.';
-				addToHistory(selectedSong.value, false, null);
+				addToHistory(selectedSong.value, false, null); // Add back as having no lyrics
 			} else {
 				const isChinese = CHINESE_REGEX.test(plainLyrics);
-
 				if (isChinese) {
-					isLoadingConversion.value = true;
-					conversionProgress.value = '(Attempting local conversion...)';
-					errorMessage.value = ''; await nextTick();
+					isLoadingConversion.value = true; conversionProgress.value = '(Attempting local conversion...)'; errorMessage.value = ''; await nextTick();
 					let localResult = null;
 					try { localResult = await tryLocalConversion(plainLyrics); }
 					catch (localErr) { if (localErr.name === 'AbortError') throw localErr; else localResult = null; }
-
 					if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
 					if (selectedSong.value?.id !== songId) { console.warn("Selection changed during refresh local conversion. Aborting."); return; }
 
 					if (localResult) {
 						isLoadingConversion.value = false;
-						processedLyrics.value = localResult; // Show local result
+						processedLyrics.value = localResult;
 						conversionProgress.value = '(Local processing complete)';
-						await nextTick(); // Update UI
+						await nextTick();
 
-						// *** Start ENRICHMENT if key available ***
+						// *** ADD TO HISTORY IMMEDIATELY AFTER LOCAL CONVERSION (Refresh) ***
+						console.log("Adding/Updating history with local conversion results (Refresh).");
+						addToHistory(selectedSong.value, false, processedLyrics.value);
+
+
+						// *** Start ENRICHMENT if key available (on refresh) ***
 						if (geminiApiKey.value && !signal.aborted) {
 							console.log("Starting background Pinyin enrichment on refresh...");
 							try {
-								await enrichPinyinWithGemini(processedLyrics.value);
-								console.log("Pinyin enrichment process finished on refresh.");
+								await enrichPinyinWithGemini(processedLyrics.value); // Await completion
+								// Check for errors potentially set *during* enrichment
+								if (errorMessage.value && errorMessage.value.startsWith('Pinyin enhancement error:')) {
+									throw new Error(errorMessage.value); // Propagate enrichment-specific error
+								}
+								console.log("Pinyin enrichment process finished successfully on refresh.");
 							} catch (enrichError) {
-								if (enrichError.name !== 'AbortError') console.error("Error during Pinyin enrichment on refresh:", enrichError); else console.log("Pinyin enrichment aborted on refresh.");
+								overallEnrichmentError = enrichError; // Capture error
+								if (enrichError.name !== 'AbortError') {
+									console.error("Error during Pinyin enrichment on refresh:", enrichError);
+									if (!errorMessage.value || !errorMessage.value.startsWith('Pinyin enhancement error:')) {
+										errorMessage.value = `Pinyin enrichment failed: ${enrichError.message}`;
+									}
+								} else {
+									console.log("Pinyin enrichment aborted on refresh.");
+								}
+							} finally {
+								// *** UPDATE HISTORY ONLY ON SUCCESSFUL ENRICHMENT (Refresh) ***
+								if (selectedSong.value?.id === songId && !signal.aborted && !overallEnrichmentError) {
+									console.log("Updating history after successful enrichment (Refresh).");
+									addToHistory(selectedSong.value, false, processedLyrics.value);
+								} else {
+									console.log("Skipping history update after enrichment due to abort/error/song change (Refresh).");
+								}
 							}
-							// Save final state after enrichment attempt
-							addToHistory(selectedSong.value, false, processedLyrics.value);
-						} else {
-							console.log("Skipping enrichment on refresh, saving local results to history.");
-							addToHistory(selectedSong.value, false, processedLyrics.value);
 						}
-
+						// No 'else' needed for history here
 					} else { // Local failed, use Gemini fallback
 						console.log("Local conversion failed on refresh, falling back to Gemini API.");
-						isLoadingConversion.value = true; // Keep true for fallback
-						conversionProgress.value = '(Using cloud conversion...)'; await nextTick();
-						if (!searchHistory.value.some(item => item.id === songId)) {
-							addToHistory(selectedSong.value, false, null); // Add basic entry
-						}
+						isLoadingConversion.value = true; conversionProgress.value = '(Using cloud conversion...)'; await nextTick();
+						// Add basic entry now for fallback case, watcher will update later
+						// Note: Old one was already removed.
+						addToHistory(selectedSong.value, false, null);
 						await convertChineseLyricsViaGemini(plainLyrics);
-						// Watcher handles history update for fallback
+						// Watcher handles history update for fallback AFTER it finishes
 					}
 				} else { // Non-Chinese on refresh
 					if (selectedSong.value?.id !== songId) { console.warn("Selection changed during refresh non-Chinese processing. Aborting."); return; }
 					console.log("Refreshed lyrics detected as non-Chinese.");
 					processedLyrics.value = { isChinese: false, lines: plainLyrics.split('\n').map(line => ({ items: [], singerTag: null, originalText: line })) };
-					addToHistory(selectedSong.value, false, processedLyrics.value);
+					addToHistory(selectedSong.value, false, processedLyrics.value); // Add back non-chinese version
 				}
 			}
 		} else { // No plainLyrics on refresh
 			if (selectedSong.value?.id !== songId) { console.warn("Selection changed during refresh 'no lyrics found'. Aborting."); return; }
 			console.log("No plain lyrics text found on refresh for:", songToRefresh.trackName);
-			processedLyrics.value = null;
-			errorMessage.value = 'Lyrics text not found for this song (refresh).';
-			addToHistory(selectedSong.value, false, null);
+			processedLyrics.value = null; errorMessage.value = 'Lyrics text not found for this song (refresh).';
+			addToHistory(selectedSong.value, false, null); // Add back as having no lyrics
 		}
-
 	} catch (error) {
 		if (error.name !== 'AbortError') {
 			console.error("Error during lyrics refresh process:", error);
-			if (selectedSong.value?.id === songId) { errorMessage.value = `Error refreshing lyrics: ${error.message}`; if (!searchHistory.value.some(item => item.id === songId)) { addToHistory(songToRefresh, songToRefresh.instrumental ?? false); } }
-		} else { console.log("Lyrics refresh process aborted."); }
-		if (selectedSong.value?.id === songId) { isLoadingLyrics.value = false; isLoadingConversion.value = false; isLoadingEnrichment.value = false; conversionProgress.value = ''; enrichmentProgress.value = ''; if (error.name === 'AbortError') processedLyrics.value = null; }
+			if (selectedSong.value?.id === songId) {
+				errorMessage.value = `Error refreshing lyrics: ${error.message}`;
+				// Maybe add a basic history entry on critical refresh errors if desired and not already handled
+				if (!searchHistory.value.some(item => item.id === songId)) {
+					console.warn("Adding basic history entry due to refresh fetch/processing error.");
+					addToHistory(songToRefresh, songToRefresh.instrumental ?? false, null);
+				}
+			}
+		} else {
+			console.log("Lyrics refresh process aborted.");
+		}
+		if (selectedSong.value?.id === songId) {
+			isLoadingLyrics.value = false;
+			isLoadingConversion.value = false;
+			isLoadingEnrichment.value = false;
+			conversionProgress.value = '';
+			enrichmentProgress.value = '';
+			if (error.name === 'AbortError') processedLyrics.value = null;
+		}
 	} finally {
-		if (currentAbortController.value && currentAbortController.value.signal === signal) { currentAbortController.value = null; if (selectedSong.value?.id === songId) { isLoadingLyrics.value = false; } }
+		if (currentAbortController.value && currentAbortController.value.signal === signal) {
+			currentAbortController.value = null;
+			if (selectedSong.value?.id === songId) { isLoadingLyrics.value = false; }
+		}
 	}
 }
 
 
 function goBackToSearch() {
+	// Implementation unchanged...
 	console.log("goBackToSearch called. Last searched query:", lastSearchedQuery.value);
 	abortCurrentOperation('Navigating back to search/history');
-
-	// Reset song-specific view state
-	selectedSong.value = null;
-	processedLyrics.value = null;
-	errorMessage.value = '';
-	noResultsFoundMessage.value = '';
-	originalSearchQuery.value = '';
-	guessedSearchQuery.value = '';
-	conversionProgress.value = '';
-	enrichmentProgress.value = ''; // Clear enrichment progress
-
-	// Ensure all loading flags are false
+	selectedSong.value = null; processedLyrics.value = null; errorMessage.value = ''; noResultsFoundMessage.value = ''; originalSearchQuery.value = ''; guessedSearchQuery.value = ''; conversionProgress.value = ''; enrichmentProgress.value = '';
 	isLoadingSearch.value = false; isLoadingLyrics.value = false; isLoadingConversion.value = false; isLoadingGuess.value = false; isLoadingEnrichment.value = false;
-
-	// Update URL and search input
-	const url = new URL(window.location);
-	url.searchParams.delete('song');
-
-	if (lastSearchedQuery.value) {
-		searchQuery.value = lastSearchedQuery.value;
-		url.searchParams.set('q', lastSearchedQuery.value);
-		history.pushState({ query: lastSearchedQuery.value }, '', url.toString());
-		console.log(`Returned to search view. Restored query: "${lastSearchedQuery.value}". Existing results count: ${searchResults.value.length}`);
-		// Keep existing searchResults
-	} else {
-		searchQuery.value = '';
-		url.searchParams.delete('q');
-		history.pushState({ query: null, song: null }, '', url.toString());
-		searchResults.value = []; // Clear results if returning to empty state
-		console.log("Returned to base view (no previous query context).");
-	}
-
+	const url = new URL(window.location); url.searchParams.delete('song');
+	if (lastSearchedQuery.value) { searchQuery.value = lastSearchedQuery.value; url.searchParams.set('q', lastSearchedQuery.value); history.pushState({ query: lastSearchedQuery.value }, '', url.toString()); console.log(`Returned to search view. Restored query: "${lastSearchedQuery.value}". Existing results count: ${searchResults.value.length}`); }
+	else { searchQuery.value = ''; url.searchParams.delete('q'); history.pushState({ query: null, song: null }, '', url.toString()); searchResults.value = []; console.log("Returned to base view (no previous query context)."); }
 	nextTick(() => { scrollToTop(false); });
 }
 
 function selectFromHistory(historyItem) {
-	if (isLoadingLyrics.value || isLoadingConversion.value || isLoadingSearch.value || isLoadingGuess.value || isLoadingEnrichment.value) {
-		return;
-	}
+	// Implementation unchanged... (enrichment trigger commented out by default)
+	if (isLoadingLyrics.value || isLoadingConversion.value || isLoadingSearch.value || isLoadingGuess.value || isLoadingEnrichment.value) return;
 	if (selectedSong.value?.id === historyItem.id) { console.log("History item already selected."); return; }
-
 	abortCurrentOperation('Selecting from history');
-
 	console.log("Selecting from history:", historyItem.trackName);
-
-	// Reset search/guess state
-	originalSearchQuery.value = ''; guessedSearchQuery.value = ''; noResultsFoundMessage.value = ''; searchResults.value = [];
-	conversionProgress.value = ''; enrichmentProgress.value = '';
-
-	// Set selected song from history
+	originalSearchQuery.value = ''; guessedSearchQuery.value = ''; noResultsFoundMessage.value = ''; searchResults.value = []; conversionProgress.value = ''; enrichmentProgress.value = '';
 	selectedSong.value = { id: historyItem.id, trackName: historyItem.trackName, artistName: historyItem.artistName, albumName: historyItem.albumName, duration: historyItem.duration, instrumental: historyItem.isInstrumental };
 	const songId = selectedSong.value.id;
-
-	// Deep copy lyrics data
 	try { processedLyrics.value = historyItem.processedLyricsData ? structuredClone(toRaw(historyItem.processedLyricsData)) : null; }
 	catch (e) { console.warn("structuredClone failed history item, using JSON fallback.", e); try { processedLyrics.value = historyItem.processedLyricsData ? JSON.parse(JSON.stringify(historyItem.processedLyricsData)) : null; } catch (jsonError) { console.error("Failed deep copy history lyrics JSON.", jsonError); processedLyrics.value = null; errorMessage.value = "Failed to load lyrics from history."; } }
-
-	errorMessage.value = ''; // Clear any previous errors
-
-	// Update URL
+	errorMessage.value = '';
 	const url = new URL(window.location); url.searchParams.set('song', String(songId)); url.searchParams.delete('q'); history.pushState({ song: songId }, '', url);
-
-	// Move item to top
 	const index = searchHistory.value.findIndex(item => item.id === historyItem.id);
 	if (index > -1) { const itemToMove = searchHistory.value.splice(index, 1)[0]; searchHistory.value.unshift(itemToMove); }
-
-	// *** Potential: Trigger enrichment even for cached data if desired? ***
+	// Optional: Trigger enrichment even for cached data if desired?
 	// if (processedLyrics.value?.isChinese && geminiApiKey.value) {
 	//     console.log("Triggering Pinyin enrichment for history item...");
-	//     enrichPinyinWithGemini(processedLyrics.value); // Run in background
+	//     enrichPinyinWithGemini(processedLyrics.value); // Runs in background
 	// }
-
 	nextTick(() => { scrollToTop(false); });
 }
 
@@ -1730,37 +1472,71 @@ function formatDuration(seconds) {
 }
 
 function addToHistory(songData, isInstrumental, lyrics = null) {
-	// Implementation unchanged... but called more deliberately now
-	if (!songData || songData.id === undefined || songData.id === null) { console.warn("Attempted to add invalid song stub to history:", songData); return; }
-	const existingIndex = searchHistory.value.findIndex(item => item.id === songData.id);
-	if (existingIndex > -1) searchHistory.value.splice(existingIndex, 1);
-	let lyricsToStore = null;
-	if (lyrics && !isInstrumental) {
-		try { lyricsToStore = structuredClone(toRaw(lyrics)); }
-		catch (e) { console.warn("structuredClone failed history add, JSON fallback.", e); try { lyricsToStore = JSON.parse(JSON.stringify(lyrics)); } catch (jsonError) { console.error("Failed clone lyrics history JSON:", jsonError); lyricsToStore = null; } }
+	// More robust version, ensuring no duplicate adds and cloning carefully
+	if (!songData || songData.id === undefined || songData.id === null) {
+		console.warn("Attempted to add invalid song stub to history:", songData);
+		return;
 	}
-	const entryData = { id: songData.id, trackName: songData.trackName, artistName: songData.artistName, albumName: songData.albumName || null, duration: songData.duration, isInstrumental: isInstrumental, processedLyricsData: lyricsToStore };
+	const songId = songData.id;
+	const existingIndex = searchHistory.value.findIndex(item => item.id === songId);
+
+	let lyricsToStore = null;
+	if (lyrics && !isInstrumental && lyrics.lines && lyrics.lines.length > 0) {
+		try {
+			// Use toRaw before cloning to get the raw object if lyrics is reactive
+			lyricsToStore = structuredClone(toRaw(lyrics));
+		} catch (e) {
+			console.warn(`structuredClone failed during history add for song ${songId}, using JSON fallback.`, e);
+			try {
+				lyricsToStore = JSON.parse(JSON.stringify(lyrics)); // Fallback deep copy
+			} catch (jsonError) {
+				console.error(`Failed to deep copy lyrics via JSON for history (Song ID: ${songId}):`, jsonError);
+				lyricsToStore = null; // Store null if even JSON fails
+			}
+		}
+	}
+
+	const entryData = {
+		id: songId,
+		trackName: songData.trackName || 'Unknown Track',
+		artistName: songData.artistName || 'Unknown Artist',
+		albumName: songData.albumName || null,
+		duration: songData.duration || 0,
+		isInstrumental: isInstrumental,
+		processedLyricsData: lyricsToStore // This will be null if cloning failed or not applicable
+	};
+
+	// Remove existing entry if found, before adding the new/updated one
+	if (existingIndex > -1) {
+		searchHistory.value.splice(existingIndex, 1);
+	}
+
+	// Add the new entry to the beginning
 	searchHistory.value.unshift(entryData);
-	if (searchHistory.value.length > MAX_HISTORY) searchHistory.value.pop();
+	// console.log(`Added/Updated history for ${entryData.trackName} (ID: ${songId}). Lyrics stored: ${!!lyricsToStore}, Instrumental: ${isInstrumental}`); // Debug log
+
+	// Trim history if it exceeds max length
+	if (searchHistory.value.length > MAX_HISTORY) {
+		searchHistory.value.pop();
+	}
 }
+
 
 // --- Lifecycle & Persistence ---
 
 async function loadSongFromUrl(songIdStr) {
-	// Implementation unchanged... relies on selectSong
-	const id = parseInt(songIdStr, 10);
-	if (isNaN(id)) { console.error("Invalid song ID in URL:", songIdStr); errorMessage.value = "Invalid song ID in URL."; history.replaceState(null, '', window.location.pathname); return; }
+	// Relies on selectSong, unchanged...
+	const id = parseInt(songIdStr, 10); if (isNaN(id)) { console.error("Invalid song ID in URL:", songIdStr); errorMessage.value = "Invalid song ID in URL."; history.replaceState(null, '', window.location.pathname); return; }
 	console.log("Attempting to load song from URL:", id);
 	if (selectedSong.value?.id === id && !isLoadingLyrics.value && !isLoadingConversion.value && !isLoadingEnrichment.value) { console.log("Song already loaded and not loading."); const url = new URL(window.location); if (url.searchParams.get('song') !== String(id)) { url.searchParams.set('song', String(id)); url.searchParams.delete('q'); history.replaceState({ song: id }, '', url); } return; }
 	const historyItem = searchHistory.value.find(item => item.id === id);
 	if (historyItem) { console.log("Found song details in history for URL load."); await selectSong(historyItem, true); }
 	else { console.log("Song not in history, fetching details/lyrics for URL load..."); await selectSong({ id: id, trackName: "Loading...", artistName: "", albumName: "", duration: 0 }, true); }
-	// Ensure URL is correct after potential fetch
 	if (selectedSong.value?.id === id) { const url = new URL(window.location); url.searchParams.set('song', String(id)); url.searchParams.delete('q'); history.replaceState({ song: id }, '', url); }
 }
 
 async function handlePopState(event) {
-	// Implementation unchanged... relies on loadSongFromUrl/handleSearch
+	// Relies on loadSongFromUrl/handleSearch, unchanged...
 	console.log("Popstate triggered:", window.location.search, event.state);
 	abortCurrentOperation('Browser navigation');
 	const urlParams = new URLSearchParams(window.location.search);
@@ -1816,59 +1592,41 @@ watch(searchHistory, (newHistory) => {
 }, { deep: true });
 
 // Watcher to Update History Entry AFTER Gemini *Fallback* Conversion Finishes
-// This watcher is now less critical for the *enrichment* flow, as that's handled explicitly.
-// It remains useful if *local* conversion fails and the *full* Gemini conversion runs.
+// This remains important for the scenario where local conversion fails entirely.
+// It should NOT interfere with the history updates handled within selectSong/refreshLyrics
+// for the local+enrichment flow.
 watch([isLoadingConversion, errorMessage, processedLyrics, selectedSong], ([loading, errorMsg, lyrics, currentSong], [prevLoading, prevErrorMsg, prevLyrics, prevSong]) => {
 	const conversionJustFinished = prevLoading && !loading;
 
-	// Only proceed if fallback conversion finished AND there's a selected song
+	// Only act if *conversion* (not enrichment) finished and we have a song
 	if (conversionJustFinished && currentSong) {
 		const songId = currentSong.id;
 
-		// Check if Gemini fallback was likely used (local failed or API key present AND conversion was loading)
-		const localConversionLikelyFailed = errorMessage.value?.includes('Local conversion failed') || errorMessage.value?.includes('not supported') || conversionProgress.value?.includes('Cloud conversion');
-		const geminiFallbackLikelyUsed = localConversionLikelyFailed && prevLoading; // Check prevLoading specifically for conversion
+		// Check if it was specifically the Gemini *fallback* that just finished
+		const wasFallback = conversionProgress.value?.toLowerCase().includes('cloud conversion');
 
-		if (!geminiFallbackLikelyUsed) {
-			// console.log("History Watcher: Skipping, likely local conversion success or enrichment handled elsewhere.");
+		if (!wasFallback) {
+			// console.log("History Watcher: Skipping, not a cloud fallback conversion finish.");
 			return;
 		}
-		console.log(`History Watcher: Updating history for Song ${songId} after Gemini fallback conversion.`);
+		// Double check it wasn't enrichment that just finished
+		if (enrichmentProgress.value?.toLowerCase().includes('complete') || enrichmentProgress.value?.toLowerCase().includes('error') || enrichmentProgress.value?.toLowerCase().includes('cancelled')) {
+			// console.log("History Watcher: Skipping, enrichment likely just finished.");
+			return;
+		}
+
+		console.log(`History Watcher: Updating history for Song ${songId} after potential Gemini *fallback* conversion finish.`);
 
 		const wasAborted = currentAbortController.value?.signal?.aborted || errorMsg?.toLowerCase().includes('cancel') || errorMsg?.toLowerCase().includes('abort') || conversionProgress.value?.toLowerCase().includes('(cancelled)');
+		const criticalErrorOccurred = errorMsg && !wasAborted && (errorMsg.toLowerCase().includes("gemini api error") || errorMsg.toLowerCase().includes("api key required") || errorMsg.toLowerCase().includes("failed to parse") || errorMsg.toLowerCase().includes("blocked") || errorMsg.startsWith("Gemini error:") || errorMsg.startsWith("Unexpected error during cloud conversion:") || conversionProgress.value?.toLowerCase().includes('(error') || conversionProgress.value?.toLowerCase().includes('failed'));
 
-		const historyIndex = searchHistory.value.findIndex(item => item.id === songId);
-		if (historyIndex > -1) {
-			let lyricsToStore = null;
-			const currentIsInstrumental = currentSong.instrumental; // Should be false here
+		// Update history using the dedicated function, which handles cloning and existing entry removal
+		// It will store null lyrics if there was an error, abort, or no valid lyrics data.
+		addToHistory(currentSong, currentSong.instrumental, (!criticalErrorOccurred && !wasAborted && lyrics) ? lyrics : null);
+		console.log(`History Watcher: addToHistory called for ${currentSong.trackName} after fallback check. CriticalError: ${criticalErrorOccurred}, Aborted: ${wasAborted}, LyricsValid: ${!!lyrics}`);
 
-			// Check for critical errors during the fallback conversion
-			const criticalErrorOccurred = (errorMsg && (errorMsg.toLowerCase().includes("error during conversion") || errorMsg.toLowerCase().includes("gemini api error") || errorMsg.toLowerCase().includes("api key required") || errorMsg.toLowerCase().includes("failed to parse") || errorMsg.toLowerCase().includes("blocked"))) || conversionProgress.value?.toLowerCase().includes('(error');
-
-			if (!currentIsInstrumental && lyrics && lyrics.lines && lyrics.lines.length > 0 && !criticalErrorOccurred && !wasAborted) {
-				try { lyricsToStore = structuredClone(toRaw(lyrics)); }
-				catch (cloneError) { console.warn("structuredClone failed history watcher (fallback), JSON fallback.", cloneError); try { lyricsToStore = JSON.parse(JSON.stringify(lyrics)); } catch (jsonError) { console.error("Failed clone final Gemini fallback lyrics history JSON:", jsonError); lyricsToStore = null; } }
-			} else { lyricsToStore = null; } // Null if instrumental, no lyrics, critical error, or aborted
-
-			const updatedEntry = { ...toRaw(searchHistory.value[historyIndex]), processedLyricsData: lyricsToStore, isInstrumental: currentIsInstrumental };
-
-			// Update only if data actually changed
-			try {
-				const originalEntryString = JSON.stringify(searchHistory.value[historyIndex]);
-				const updatedEntryString = JSON.stringify(updatedEntry);
-				if (originalEntryString !== updatedEntryString) {
-					searchHistory.value.splice(historyIndex, 1, updatedEntry);
-					console.log(`History updated via watcher (Fallback) for ${currentSong.trackName}. Lyrics stored: ${!!lyricsToStore}, Instrumental: ${currentIsInstrumental}, Error: ${!!criticalErrorOccurred}, Aborted: ${wasAborted}`);
-				}
-			} catch (stringifyError) { console.error("Error comparing history entries (fallback), updating anyway:", stringifyError); searchHistory.value.splice(historyIndex, 1, updatedEntry); }
-
-		} else {
-			// This case should be less likely now with explicit history adds
-			console.warn(`Watcher (Fallback) adding history entry as it wasn't found: ${currentSong.trackName}`);
-			addToHistory(currentSong, currentSong.instrumental, lyrics);
-		}
 	}
-}, { deep: true });
+}, { deep: true }); // Deep watch needed for nested properties
 
 </script>
 
@@ -1890,6 +1648,7 @@ watch([isLoadingConversion, errorMessage, processedLyrics, selectedSong], ([load
 	--error-bg: #f2dede;
 	--error-border: #ebccd1;
 	--error-text: #d9534f;
+	/* Use danger color for errors */
 	--loading-bg: #eef;
 	--api-key-bg: #fff0f0;
 	--api-key-border: #fcc;
@@ -2138,7 +1897,6 @@ h3 {
 
 .status-messages-bottom {
 	padding: 10px 0;
-	margin-top: 15px;
 }
 
 .no-results-message {
@@ -2281,7 +2039,6 @@ button.history-remove-button:hover:not(:disabled) {
 }
 
 .lyrics-display {
-	margin-bottom: 20px;
 	border-top: 1px solid var(--light-gray);
 	padding-top: 15px;
 	position: relative;
@@ -2400,11 +2157,14 @@ button.history-remove-button:hover:not(:disabled) {
 	display: flex;
 	flex-wrap: wrap;
 	align-items: flex-start;
+	/* Align items (pairs) to the top of the line */
 	text-align: left;
 	border-bottom: 2px dotted var(--light-gray);
 	min-height: 3.4em;
+	/* Ensure space for pinyin+char */
 	position: relative;
 	gap: 0.15em;
+	/* Small gap between pairs */
 }
 
 .lyrics-chinese .lyrics-line:last-child {
@@ -2414,7 +2174,9 @@ button.history-remove-button:hover:not(:disabled) {
 
 .singer-tag {
 	flex: 0 0 auto;
+	/* Don't grow, don't shrink, base width is auto */
 	max-width: 100px;
+	/* Limit width */
 	padding-right: 0.6em;
 	margin-right: 0.4em;
 	font-weight: bold;
@@ -2425,68 +2187,100 @@ button.history-remove-button:hover:not(:disabled) {
 	text-overflow: ellipsis;
 	line-height: 1.4;
 	padding-top: 0.1em;
+	/* Slight adjustment for alignment */
 	align-self: flex-start;
+	/* Keep tag at the top */
 }
 
 .char-pinyin-pair {
 	display: inline-flex;
+	/* Makes it act like an inline element but allows flex props */
 	flex-direction: column;
 	align-items: center;
+	/* Center pinyin above char */
 	margin: 0 0.15em 0.8em 0.15em;
+	/* Top, Hori, Bottom, Hori - Bottom margin creates space before next line wraps */
 	width: auto;
+	/* Let content determine width */
 	text-align: center;
 	vertical-align: top;
+	/* Align pair itself to the top */
 	position: relative;
+	/* For positioning pinyin */
 	padding-top: 1em;
+	/* Space for pinyin */
+	min-width: 1.5em;
 }
 
 .pinyin {
 	position: absolute;
 	top: 0;
+	/* Position at the top of the pair's reserved space */
 	left: 50%;
 	transform: translateX(-50%);
 	width: max-content;
+	/* Width based on content */
 	max-width: 150%;
+	/* Prevent extremely long pinyin from overlapping too much */
 	padding: 0 3px;
+	/* Small horizontal padding */
 	box-sizing: border-box;
 	font-size: 0.7em;
+	/* Smaller than char */
 	color: var(--text-muted);
 	height: 1.4em;
+	/* Reserve height */
 	line-height: 1.2;
+	/* Tighten line height */
 	display: block;
 	white-space: nowrap;
+	/* Keep pinyin on one line */
 	overflow: hidden;
+	/* Hide overflow */
 	text-overflow: clip;
+	/* Clip overflow */
 	font-family: inherit;
 	min-width: 1px;
+	/* Ensure it takes some space even if empty */
 	user-select: none;
+	/* Prevent selecting pinyin easily */
 }
 
 .pinyin:empty::before {
 	content: '\00a0';
+	/* Non-breaking space for empty pinyin */
 }
 
 .char {
 	font-size: 1.3rem;
+	/* Main character size */
 	line-height: 1.3;
 	display: block;
+	/* Ensure it's on its own line within the pair */
 	color: #111;
+	/* Darker color for chars */
 	min-width: 1em;
+	/* Minimum width for spacing */
 	text-align: center;
 	font-family: 'Noto Sans SC', 'Microsoft YaHei', system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
 }
 
+/* Ensure empty lines still take up space visually */
 .lyrics-chinese .lyrics-line .char-pinyin-pair .char:empty::before {
 	content: '\00a0';
+	/* Non-breaking space if char is empty */
 }
 
+
 .lyrics-display>div>p>i {
+	/* Instrumental/No Lyrics Message */
 	display: block;
 	text-align: center;
 	font-size: var(--font-size-large);
 	color: var(--text-muted);
 	padding: 20px;
 	flex-grow: 1;
+	/* Allow it to take space if lyrics content is empty */
 	display: flex;
 	align-items: center;
 	justify-content: center;
@@ -2498,8 +2292,10 @@ button.history-remove-button:hover:not(:disabled) {
 	justify-content: space-between;
 	align-items: center;
 	margin-top: auto;
+	/* Push to bottom if lyrics content doesn't fill space */
 	border-top: 1px solid var(--light-gray);
 	flex-shrink: 0;
+	/* Prevent shrinking */
 }
 
 .app-footer {
@@ -2513,6 +2309,7 @@ button.history-remove-button:hover:not(:disabled) {
 	flex-shrink: 0;
 }
 
+/* --- Media Queries --- */
 @media (min-width: 768px) {
 	.karaoke-app {
 		padding: 20px;
@@ -2609,7 +2406,6 @@ button.history-remove-button:hover:not(:disabled) {
 
 	.status-messages-bottom {
 		justify-content: flex-start;
-		margin-top: 20px;
 		padding: 10px 0;
 	}
 
@@ -2651,6 +2447,7 @@ button.history-remove-button:hover:not(:disabled) {
 	}
 
 	.char-pinyin-pair {
+		/* Adjust spacing slightly for smaller screens */
 		min-width: 1.7em;
 		margin: 0 0.1em 0.6em 0.1em;
 		padding-top: 1.3em;
