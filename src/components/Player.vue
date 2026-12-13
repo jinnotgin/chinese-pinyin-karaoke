@@ -685,6 +685,7 @@ function toggleEditing() {
   scrollbar-width: none;
   mask-image: linear-gradient(transparent, black 16% 84%, transparent);
   padding: 0 14px;
+  --line-gap: 34px;
 }
 .lyrics:before,
 .lyrics:after {
@@ -692,14 +693,15 @@ function toggleEditing() {
   display: block;
   height: 24%;
 }
-/* Wrap at spaces first, then within phrases wider than the player. */
+/* Wrap at spaces first, then within phrases wider than the player.
+   Wrapped rows get the same spacing as separate lines. */
 .lyrics button,
 .phrase {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
   align-items: flex-end;
-  row-gap: 8px;
+  row-gap: var(--line-gap);
 }
 .pinyin-only button,
 .pinyin-only .phrase {
@@ -711,7 +713,7 @@ function toggleEditing() {
 }
 .lyrics button {
   width: 100%;
-  padding: 17px 0;
+  padding: calc(var(--line-gap) / 2) 0;
   font-size: var(--size);
   font-weight: 400;
   font-synthesis: none;
@@ -783,6 +785,8 @@ label {
   font-variant-numeric: tabular-nums;
   color: var(--dim);
   font-size: 13px;
+  margin-top: -8px;
+  pointer-events: none;
 }
 .transport {
   max-width: 410px;
@@ -829,8 +833,8 @@ label input[type='range'] {
   .transport {
     margin-top: 5px;
   }
-  .lyrics button {
-    padding: 14px 0;
+  .lyrics {
+    --line-gap: 28px;
   }
 }
 @media (max-height: 500px) {
