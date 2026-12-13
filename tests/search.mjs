@@ -79,6 +79,8 @@ try {
   const field = page.getByRole('combobox')
   const first = page.getByRole('option').first()
   for (const [q, title] of [
+    ['Fish Leong 給未來的自己', '给未来的自己'],
+    ['david tao hei se liu ding', '黑色柳丁'],
     ['long juan Feng jay Chou', '龙卷风'],
     ['lonjuanfeng', '龙卷风'],
     ['Wu ding', '屋顶'],
@@ -164,6 +166,28 @@ try {
   })
   await page.goto(url + '?q=xingguangceshi')
   await first.filter({ hasText: '星光测试' }).waitFor()
+  // The old local key should select a saved version even with a translated title.
+  await page.evaluate(() => {
+    const catalogKey = 'local:田馥甄:小幸运'
+    localStorage.setItem(
+      'catalogChoices',
+      JSON.stringify({ [catalogKey]: 900 }),
+    )
+    localStorage.setItem(
+      'recent',
+      JSON.stringify([
+        {
+          id: 900,
+          trackName: 'A Little Happiness',
+          artistName: 'Hebe Tien',
+          catalogKey,
+          duration: 266,
+        },
+      ]),
+    )
+  })
+  await page.goto(url + '?q=xiaoxingyun')
+  await first.filter({ hasText: 'A Little Happiness' }).waitFor()
   await page.goto(url + '?q=unknownartist')
   await page.getByText(/No matches/).waitFor()
   assert.equal(mb.length, 1)

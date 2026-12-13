@@ -1,11 +1,14 @@
 import { expect, it } from 'vitest'
 import {
   starter,
+  titleFor,
+  compact,
   matchesSaved,
   lookupCatalog,
   discoveredTitles,
   rankVersions,
 } from './search'
+import artists from '../catalog/artists.json'
 import { coverEvictions, matchGroup } from './musicbrainz'
 
 it.each([
@@ -28,6 +31,54 @@ it('uses known duets and stage names', () => {
   expect(lookupCatalog('G.E.M. 泡沫')[0].known?.id).toBe(28365641)
   expect(lookupCatalog('xyzunknown')).toEqual([])
 })
+it.each([
+  ['Gary Cao 掌纹', 'Gary Chaw', '掌紋'],
+  ['Bei pan', 'Gary Chaw', '背叛'],
+  ['Faye Wong 天空', 'Faye Wong', '天空'],
+  ['梁静茹 燕尾蝶', 'Fish Leong', '燕尾蝶'],
+  ['Stefanie Sun 眼泪成诗', 'Stefanie Sun', '眼淚成詩'],
+  ['黑色柳丁', 'David Tao', '黑色柳丁'],
+  ['tian fu zhen bu zui bu hui', 'Hebe Tien', '不醉不会'],
+  ['Yoga Lin 神秘嘉宾', 'Yoga Lin', '神秘嘉賓'],
+  ['ji mo de ji jei', 'David Tao', '寂寞的季节'],
+])('finds imported songs for %s', (query, artist, title) => {
+  const first = lookupCatalog(query)[0]
+  expect(first?.aliases).toContain(compact(artist))
+  expect(compact(first.trackName)).toBe(compact(title))
+})
+
+it('keeps saved choices when an artist gains a snapshot', () => {
+  const row = titleFor({
+    catalogKey: 'local:田馥甄:小幸运',
+    id: 987654321,
+    trackName: 'A Little Happiness',
+    artistName: 'Hebe Tien',
+    duration: 266,
+  })
+  expect(row.known?.id).toBe(35326194)
+  expect(row.aliases).toContain('hebetien')
+})
+
+it('ships a nonempty snapshot for every registered MusicBrainz artist', () => {
+  const files = import.meta.glob<Record<string, number[]>>(
+    '../catalog/titles/*.json',
+    { eager: true, import: 'default' },
+  )
+  expect(new Set(artists.map(([id]) => id)).size).toBe(artists.length)
+  expect(new Set(artists.map(([, name]) => compact(name))).size).toBe(
+    artists.length,
+  )
+  for (const [id, name] of artists) {
+    const titles = files['../catalog/titles/' + id + '.json']
+    expect(titles, name).toBeDefined()
+    expect(Object.keys(titles).length, name).toBeGreaterThan(0)
+    expect(
+      starter.some((row) => row.key.startsWith(id + ':')),
+      name,
+    ).toBe(true)
+  }
+})
+
 it('ranks discoveries by artist, title, length and timing', () => {
   const extra = discoveredTitles({
     id: 'a',

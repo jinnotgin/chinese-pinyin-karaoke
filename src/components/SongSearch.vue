@@ -106,11 +106,18 @@ watch(
       const rows = lookupCatalog(q, artists)
       const local: Suggestion[] = []
       for (const row of rows) {
+        const chosen =
+          choices[row.key] ??
+          (row.localKey ? choices[row.localKey] : undefined) ??
+          row.known?.id
         const saved =
+          props.recent.find((s) => s.id === chosen) ??
           props.recent.find(
-            (s) => s.id === (choices[row.key] ?? row.known?.id),
-          ) ??
-          props.recent.find((s) => s.catalogKey === row.key || sameSong(row, s))
+            (s) =>
+              s.catalogKey === row.key ||
+              (row.localKey && s.catalogKey === row.localKey) ||
+              sameSong(row, s),
+          )
         const song = saved ?? (online && row.known)
         if (song) local.push({ ...song, catalogKey: row.key })
         else if (online) local.push(row)

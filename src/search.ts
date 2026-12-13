@@ -19,6 +19,7 @@ export type Discovery = Artist & {
 }
 export type Title = {
   key: string
+  localKey?: string
   id: null
   trackName: string
   artistName: string
@@ -114,14 +115,20 @@ for (const line of selections.trim().split('\n')) {
 }
 export const starter = [...catalogue.values()].flatMap((artist) => {
   const rows = index(artist, artist.titles)
+  const name = simplify(artist.name)
   for (const row of rows) {
-    const match = recordings[simplify(artist.name + ' ' + row.trackName)]
+    // Saved choices from before this artist had a MusicBrainz snapshot.
+    const title = simplify(row.trackName)
+    const match = recordings[name + ' ' + title]
+    if (!artist.id.startsWith('local:') && match !== undefined)
+      row.localKey = 'local:' + name + ':' + compact(title)
     if (!match || row.known) continue
     const [id, duration] = match
     row.known = {
       id,
       duration,
-      trackName: row.trackName,
+      // Use the curated spelling for the linked recording, independent of snapshot order.
+      trackName: title,
       artistName: artist.name,
       hasTiming: true,
     }
@@ -132,7 +139,8 @@ export const starter = [...catalogue.values()].flatMap((artist) => {
 export function titleFor(song: Song, extra: Title[] = []) {
   const rows = [...starter, ...extra]
   return (
-    rows.find((t) => t.key === song.catalogKey) ??
+    (song.catalogKey ? byKey.get(song.catalogKey) : undefined) ??
+    extra.find((t) => t.key === song.catalogKey) ??
     rows.find((t) => t.known?.id === song.id) ??
     rows.find((t) => sameSong(t, song)) ??
     index(
@@ -173,12 +181,23 @@ function near(a: string, b: string) {
   }
   return prev[b.length] <= limit
 }
-function score(q: string, row: Pick<Title, 'aliases' | 'forms'>) {
+function score(
+  q: string,
+  row: Pick<Title, 'aliases' | 'forms'>,
+  aliasMatches?: Map<string, boolean>,
+) {
   let best = 0
   for (const alias of row.aliases) {
     if (q === alias) return 90
     if (alias.startsWith(q)) best = Math.max(best, 30)
-    else if (near(q, alias)) best = Math.max(best, 55)
+    else {
+      let match = aliasMatches?.get(alias)
+      if (match === undefined) {
+        match = near(q, alias)
+        aliasMatches?.set(alias, match)
+      }
+      if (match) best = Math.max(best, 55)
+    }
     const rest = q.startsWith(alias)
       ? q.slice(alias.length)
       : q.endsWith(alias)
@@ -200,21 +219,25 @@ const normalizeQuery = (query: string) =>
 export function lookupCatalog(query: string, extra: Title[] = []) {
   const q = normalizeQuery(query)
   if (!q) return []
-  const seen = new Set<string>()
-  return [...starter, ...extra]
-    .map((row) => ({ row, rank: score(q, row) }))
+  // Hundreds of songs can share a singer. Compare each alias only once per query.
+  const aliasMatches = new Map<string, boolean>()
+  const rows = extra.length ? [...starter, ...extra] : starter
+  const ranked = rows
+    .map((row) => ({ row, rank: score(q, row, aliasMatches) }))
     .filter((x) => x.rank)
     .sort(
       (a, b) =>
         b.rank - a.rank || Number(!!b.row.known) - Number(!!a.row.known),
     )
     .map((x) => x.row)
-    .filter((row) => {
-      const key = compact(row.artistName) + ':' + compact(row.trackName)
-      if (seen.has(key)) return false
-      seen.add(key)
-      return true
-    })
+  if (!extra.length) return ranked
+  const seen = new Set<string>()
+  return ranked.filter((row) => {
+    const key = compact(row.artistName) + ':' + compact(row.trackName)
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
 }
 export function sameSong(title: Title, song: Song) {
   return (
@@ -251,6 +274,7 @@ export function rankVersions(title: Title, rows: Song[]) {
 }
 
 const byKey = new Map(starter.map((row) => [row.key, row]))
+for (const row of starter) if (row.localKey) byKey.set(row.localKey, row)
 const byRecording = new Map(
   starter.flatMap((row) => (row.known ? [[row.known.id, row] as const] : [])),
 )

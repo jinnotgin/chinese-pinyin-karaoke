@@ -1,10 +1,19 @@
 import { mkdir, writeFile, rename } from 'node:fs/promises'
 import { setTimeout as delay } from 'node:timers/promises'
 import artists from './artists.json' with { type: 'json' }
+// A targeted refresh avoids re-downloading every other artist's recordings.
+const requested = process.argv.slice(2)
+const selected = artists.filter(
+  (row) => !requested.length || requested.some((name) => row.includes(name)),
+)
+for (const name of requested) {
+  if (!selected.some((row) => row.includes(name)))
+    throw Error('Unknown catalogue artist: ' + name)
+}
 await mkdir('catalog/titles', { recursive: true })
 async function load(path) {
   for (let attempt = 0; attempt < 5; attempt++) {
-    await delay(1500 * 2 ** attempt)
+    await delay(5000 * 2 ** attempt)
     const r = await fetch('https://musicbrainz.org/ws/2/' + path, {
       headers: {
         'User-Agent':
@@ -14,16 +23,16 @@ async function load(path) {
     }).catch(() => null)
     if (r?.ok) return r.json()
     const retry = r?.headers.get('Retry-After')
-    if (retry)
-      await delay(
-        Number(retry) * 1000 || Math.max(0, Date.parse(retry) - Date.now()),
-      )
+    if (retry) {
+      const ms = Number(retry) * 1000 || Date.parse(retry) - Date.now()
+      if (ms > 0) await delay(ms)
+    }
     if (r && r.status < 500 && r.status !== 429) throw Error(String(r.status))
   }
   throw Error('MusicBrainz unavailable')
 }
 let failed = false
-for (const [id, name] of artists) {
+for (const [id, name] of selected) {
   try {
     const tracks = []
     do {
@@ -42,7 +51,10 @@ for (const [id, name] of artists) {
     if (tracks.length >= 10000) throw Error('unexpected catalogue size')
     const titles = new Map()
     for (const [, raw, length] of tracks) {
-      const title = raw.trim()
+      const title = raw.trim().normalize('NFKC')
+      // Releases can include promotional footage and making-of documentaries.
+      if (/花絮|專輯錄音紀實|专辑录音纪实|廣播電台$|广播电台$/.test(title))
+        continue
       if (!/^[\p{Script=Han}]{1,22}$/u.test(title)) continue
       const lengths = titles.get(title) ?? new Set()
       if (length > 0) lengths.add(Math.round(length / 1000))
