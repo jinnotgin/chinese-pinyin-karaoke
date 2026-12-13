@@ -18,6 +18,7 @@ import {
   Check,
 } from '@lucide/vue'
 import { prefs, display } from '../preferences'
+import Versions from './Versions.vue'
 import Cover from './Cover.vue'
 import { read, save, time, type Song } from '../catalog'
 import {
@@ -35,7 +36,8 @@ const { song, favorite, notice, hiddenPage, fetching } = defineProps<{
   notice: string
   hiddenPage: boolean
 }>()
-defineEmits(['back', 'favorite', 'settings'])
+defineEmits(['back', 'favorite', 'settings', 'version'])
+const choosing = ref(false)
 const settings = ref<HTMLDialogElement>(),
   edit = ref<HTMLDialogElement>(),
   scroll = ref<HTMLElement>()
@@ -308,6 +310,11 @@ function restart() {
   seek(0)
   marks.value = []
 }
+function changeVersion() {
+  settings.value?.close()
+  pause()
+  choosing.value = true
+}
 function toggleEditing() {
   pause()
   editing.value = !editing.value
@@ -517,6 +524,12 @@ function toggleEditing() {
         </button>
       </div>
     </div>
+    <Versions
+      v-if="choosing"
+      :song="song"
+      @close="choosing = false"
+      @select="$emit('version', $event)"
+    />
     <dialog ref="settings" @click.self="settings?.close()">
       <section>
         <div class="row">
@@ -542,6 +555,7 @@ function toggleEditing() {
             @change="changeLength"
         /></label>
         <div class="tabs" v-if="!marking">
+          <button v-if="song.id" @click="changeVersion">Change version</button>
           <button @click="startTiming">Tap to time</button>
           <button @click="download">Export LRC</button>
           <button v-if="custom" @click="resetTiming">Reset timing</button>

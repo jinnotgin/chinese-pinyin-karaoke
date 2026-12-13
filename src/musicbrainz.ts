@@ -103,7 +103,7 @@ export async function findArtists(
       ) => ({
         id: a.id,
         name: a.name,
-        aliases: [...new Set([q, ...(a.aliases ?? []).map((x) => x.name)])],
+        aliases: [...new Set((a.aliases ?? []).map((x) => x.name))],
         detail: [a.country, a.disambiguation].filter(Boolean).join(' · '),
       }),
     )

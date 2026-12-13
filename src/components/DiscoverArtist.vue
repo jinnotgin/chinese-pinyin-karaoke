@@ -35,7 +35,7 @@ async function discover(artist?: Artist) {
         ' titles available. Search by song or artist.'
     }
   } catch {
-    message.value = 'MusicBrainz unavailable. Try again later.'
+    message.value = 'Artist search unavailable. Try again later.'
   } finally {
     busy.value = false
   }

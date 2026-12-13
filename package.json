@@ -8,8 +8,9 @@
     "build": "vue-tsc --noEmit && vite build",
     "preview": "vite preview",
     "test": "vitest run",
-    "test:browser": "npm run build && node tests/offline.mjs && node tests/search.mjs",
+    "test:browser": "npm run build && node tests/offline.mjs && node tests/search.mjs && node tests/versions.mjs",
     "icons": "node scripts/icons.mjs",
+    "catalog:match": "node catalog/match.mjs",
     "catalog:refresh": "node catalog/import.mjs"
   },
   "dependencies": {

@@ -2,6 +2,8 @@ import { pinyin } from 'pinyin-pro'
 import { simplify } from './chinese'
 import type { Song } from './catalog'
 import artists from '../catalog/artists.json'
+import selections from '../catalog/songs.txt?raw'
+import matches from '../catalog/matches.json'
 import links from '../catalog/picks.json'
 
 export type Artist = {
@@ -83,9 +85,67 @@ const files = import.meta.glob<Record<string, number[]>>(
   '../catalog/titles/*.json',
   { eager: true, import: 'default' },
 )
-const starter = artists.flatMap(([id, name, ...aliases]) =>
-  index({ id, name, aliases }, files['../catalog/titles/' + id + '.json']),
+const recordings: Record<string, number[] | null> = matches
+const catalogue = new Map(
+  artists.map(([id, name, ...aliases]) => [
+    compact(name),
+    {
+      id,
+      name,
+      aliases,
+      titles: { ...files['../catalog/titles/' + id + '.json'] },
+    },
+  ]),
 )
+for (const line of selections.trim().split('\n')) {
+  const [name, alias, list] = line.trim().split('|')
+  const key = compact(name)
+  const artist = catalogue.get(key) ?? {
+    id: 'local:' + name,
+    name,
+    aliases: [alias],
+    titles: {} as Record<string, number[]>,
+  }
+  for (const title of list.split(' ')) {
+    const match = recordings[name + ' ' + title]
+    artist.titles[title] ??= match ? [match[1]] : []
+  }
+  catalogue.set(key, artist)
+}
+export const starter = [...catalogue.values()].flatMap((artist) => {
+  const rows = index(artist, artist.titles)
+  for (const row of rows) {
+    const match = recordings[simplify(artist.name + ' ' + row.trackName)]
+    if (!match || row.known) continue
+    const [id, duration] = match
+    row.known = {
+      id,
+      duration,
+      trackName: row.trackName,
+      artistName: artist.name,
+      hasTiming: true,
+    }
+  }
+  return rows
+})
+
+export function titleFor(song: Song, extra: Title[] = []) {
+  const rows = [...starter, ...extra]
+  return (
+    rows.find((t) => t.key === song.catalogKey) ??
+    rows.find((t) => t.known?.id === song.id) ??
+    rows.find((t) => sameSong(t, song)) ??
+    index(
+      {
+        id: 'song:' + compact(song.artistName),
+        name: song.artistName,
+        aliases: [],
+      },
+      { [song.trackName]: [song.duration] },
+    )[0]
+  )
+}
+
 export const discoveredTitles = (artist: Discovery) =>
   index(artist, artist.titles)
 
@@ -138,6 +198,7 @@ function score(q: string, row: Title) {
 export function lookupCatalog(query: string, extra: Title[] = []) {
   const q = compact(query).replace(/([a-z])[1-5]/g, '$1')
   if (!q) return []
+  const seen = new Set<string>()
   return [...starter, ...extra]
     .map((row) => ({ row, rank: score(q, row) }))
     .filter((x) => x.rank)
@@ -146,24 +207,45 @@ export function lookupCatalog(query: string, extra: Title[] = []) {
         b.rank - a.rank || Number(!!b.row.known) - Number(!!a.row.known),
     )
     .map((x) => x.row)
+    .filter((row) => {
+      const key = compact(row.artistName) + ':' + compact(row.trackName)
+      if (seen.has(key)) return false
+      seen.add(key)
+      return true
+    })
 }
+export function sameSong(title: Title, song: Song) {
+  return (
+    compact(song.trackName) === compact(title.trackName) &&
+    title.aliases.includes(compact(song.artistName))
+  )
+}
+
+export function usable(s: Song) {
+  return !s.instrumental && !!(s.syncedLyrics?.trim() || s.plainLyrics?.trim())
+}
+
 export function rankVersions(title: Title, rows: Song[]) {
   const score = (s: Song) => {
-    const name = compact(s.trackName)
-    const exact = name === compact(title.trackName)
-    const artist = compact(s.artistName)
-    const matches = title.aliases.some(
-      (a) => artist === a || (a.length >= 3 && artist.includes(a)),
+    const exact = compact(s.trackName) === compact(title.trackName)
+    const artist = title.aliases.includes(compact(s.artistName))
+    const delta = Math.min(
+      ...title.lengths.map((n) => Math.abs(n - s.duration)),
     )
-    const length = title.lengths.some((n) => Math.abs(n - s.duration) <= 2)
     return (
-      Number(matches) * 8 +
-      Number(exact) * 4 +
-      Number(length) * 2 +
-      Number(!!s.syncedLyrics)
+      Number(artist) * 32 +
+      Number(exact) * 16 +
+      Number(!!s.syncedLyrics?.trim()) * 8 +
+      Number(delta <= 2) * 4 +
+      Number(delta === 0) * 2 +
+      Number(s.duration > 0)
     )
   }
-  return [...rows].sort((a, b) => score(b) - score(a))
+  return rows
+    .filter(usable)
+    .map((song) => ({ song, rank: score(song) }))
+    .sort((a, b) => b.rank - a.rank)
+    .map((x) => x.song)
 }
 
 export function matchesSaved(query: string, s: Song) {

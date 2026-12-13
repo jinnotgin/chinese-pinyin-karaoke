@@ -21,7 +21,7 @@ try {
   page.on('pageerror', (e) => errors.push(e.message))
   const song = {
     id: 887,
-    trackName: '紅豆',
+    trackName: '紅豆測試',
     artistName: 'Faye Wong',
     albumName: 'Sing and Play',
     duration: 240,
@@ -58,7 +58,7 @@ try {
       return route.fulfill({
         json: {
           'recording-count': 1,
-          recordings: [{ title: '紅豆', length: 240000 }],
+          recordings: [{ title: '紅豆測試', length: 240000 }],
         },
       })
     if (url.searchParams.get('query').includes('Other album'))
@@ -104,23 +104,29 @@ try {
     .waitFor()
   assert.equal(lyrics.length + mb.length, 0)
   await field.fill('Faye Wong')
-  await page.getByText('Find artist on MusicBrainz').click()
+  await page.getByText('More results').click()
+  await page.getByText('Find more artists').click()
   await page.getByText(/Add songs/).click()
   await page.getByText(/1 titles available/).waitFor()
-  await page.goto(url + '?q=hongdou')
-  await first.filter({ hasText: '红豆' }).click()
-  await first.filter({ hasText: 'Sing and Play' }).waitFor()
-  await first.locator('img:visible').waitFor()
+  await page.goto(url + '?q=hongdouceshi')
+  await page.getByRole('option').filter({ hasText: '红豆测试' }).last().click()
   assert.equal(mb.filter(([p]) => p.endsWith('/recording')).length, 1)
-  await first.click()
   await page.locator('.art img:visible').first().waitFor()
   assert.equal(new URL(page.url()).search, '?song=887')
   const count = lyrics.length
   await page.goBack()
-  await first.filter({ hasText: 'Sing and Play' }).waitFor()
+  await page
+    .getByRole('option')
+    .filter({ hasText: 'Sing and Play' })
+    .first()
+    .waitFor()
   assert.equal(lyrics.length, count)
-  await page.getByText(/Search LRCLIB/).click()
-  await first.filter({ hasText: 'Sing and Play' }).waitFor()
+  await page.getByText(/More results/).click()
+  await page
+    .getByRole('option')
+    .filter({ hasText: 'Sing and Play' })
+    .first()
+    .waitFor()
   assert.equal(lyrics.length, count + 1)
   await page.goto(url + '?recent')
   await page.locator('.track img:visible').waitFor()
@@ -134,10 +140,10 @@ try {
     attempts++
     return route.fulfill({ status: 429, headers: { 'Retry-After': '60' } })
   })
-  await page.getByText('Find artist on MusicBrainz').click()
-  await page.getByText(/MusicBrainz unavailable/).waitFor()
+  await page.getByText('Find more artists').click()
+  await page.getByText(/Artist search unavailable/).waitFor()
   await page.getByText('Retry artist search').click()
-  await page.getByText(/MusicBrainz unavailable/).waitFor()
+  await page.getByText(/Artist search unavailable/).waitFor()
   assert.equal(attempts, 1)
   assert.deepEqual(errors, [])
   console.log(

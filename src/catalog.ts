@@ -1,5 +1,6 @@
 import { openDB } from 'idb'
 export interface Song {
+  catalogKey?: string
   id: number
   hasTiming?: boolean
   trackName: string
@@ -81,6 +82,7 @@ export async function api(path: string, signal: AbortSignal) {
   const res = await fetch('https://lrclib.net/api/' + path, {
     signal: AbortSignal.any([signal, AbortSignal.timeout(14000)]),
   })
-  if (!res.ok) throw Error('Lyrics unavailable')
+  if (!res.ok)
+    throw Object.assign(Error('Lyrics unavailable'), { status: res.status })
   return res.json()
 }

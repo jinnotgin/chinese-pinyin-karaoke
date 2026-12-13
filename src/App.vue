@@ -84,6 +84,10 @@ async function forget({ id, trackName }: Song) {
     )
   )
     return
+  const choices = read<Record<string, number>>('catalogChoices', {})
+  for (const key of Object.keys(choices))
+    if (choices[key] === id) delete choices[key]
+  save('catalogChoices', choices)
   await remove(id).catch(() => {})
   for (const prefix of ['timing', 'duration', 'corrections', 'resume'])
     save(prefix + ':' + id, null)
@@ -91,6 +95,7 @@ async function forget({ id, trackName }: Song) {
   save('recent', recent.value)
   if (favorites.value.includes(id)) favorite(id)
 }
+let retrySong: Song | undefined
 let controller: AbortController
 const year = new Date().getFullYear()
 const commit = __COMMIT__
@@ -118,6 +123,14 @@ function openSuggestion(item: Song) {
   )
   go('?song=' + item.id, item)
 }
+function changeVersion(item: Song) {
+  history.replaceState(
+    history.state,
+    '',
+    location.pathname + '?song=' + item.id,
+  )
+  route(item)
+}
 async function route(preview?: Song) {
   controller?.abort()
   controller = new AbortController()
@@ -141,6 +154,7 @@ async function route(preview?: Song) {
       ? 'recent'
       : 'home'
   query.value = p.get('q') || ''
+  retrySong = undefined
   error.value = notice.value = ''
   song.value = undefined
   pending.value = undefined
@@ -155,24 +169,55 @@ async function route(preview?: Song) {
         preview ??
         recent.value.find((s) => s.id === id) ??
         picks.find((s) => s.id === id)
+      retrySong = known
       pending.value = known ?? {
         id,
         trackName: '',
         artistName: '',
         duration: 0,
       }
-      const item: Song =
+      let item: Song | undefined =
         id === 0
           ? demo
           : ((await cached(id).catch(() => undefined)) ??
             (preview?.id === id &&
             (preview.syncedLyrics?.trim() || preview.plainLyrics?.trim())
               ? preview
-              : await api('get/' + id, signal)))
+              : await api('get/' + id, signal).catch((e) => {
+                  if (e.status !== 404 || !known?.catalogKey) throw e
+                  return undefined
+                })))
+      // A bundled recording may disappear. Only replace it with the same song.
+      if (
+        !signal.aborted &&
+        known?.catalogKey &&
+        !item?.syncedLyrics?.trim() &&
+        !item?.plainLyrics?.trim()
+      ) {
+        const { titleFor, sameSong } = await import('./search')
+        const { versionsFor } = await import('./versions')
+        const title = titleFor(known)
+        const replacement = (await versionsFor(title, signal)).find((s) =>
+          sameSong(title, s),
+        )
+        if (signal.aborted) return
+        if (replacement) {
+          changeVersion({ ...replacement, catalogKey: known.catalogKey })
+          return
+        }
+      }
       if (signal.aborted) return
-      if (!item.syncedLyrics?.trim() && !item.plainLyrics?.trim()) {
+      if (!item || (!item.syncedLyrics?.trim() && !item.plainLyrics?.trim())) {
         error.value = 'No lyrics for this recording. Try another version.'
         return
+      }
+      const catalogKey = known?.catalogKey ?? item.catalogKey
+      if (catalogKey) {
+        item.catalogKey = catalogKey
+        save('catalogChoices', {
+          ...read('catalogChoices', {}),
+          [catalogKey]: item.id,
+        })
       }
       song.value = item
       pending.value = undefined
@@ -190,6 +235,7 @@ async function route(preview?: Song) {
             artistName,
             albumName,
             duration,
+            catalogKey,
             hasTiming: !!syncedLyrics,
           },
           ...recent.value.filter((s) => s.id !== id),
@@ -200,7 +246,7 @@ async function route(preview?: Song) {
   } catch {
     if (!signal.aborted)
       error.value =
-        'Couldn’t reach LRCLIB. Check your connection or try a recent song.'
+        'Couldn’t load lyrics. Check your connection or try a recent song.'
   } finally {
     if (!signal.aborted) pending.value = undefined
   }
@@ -235,6 +281,7 @@ route()
     v-show="!settingsOpen"
     :hidden-page="settingsOpen"
     @settings="go('?settings')"
+    @version="changeVersion"
     v-if="playerSong"
     :key="playerSong.id"
     :song="playerSong"
@@ -295,7 +342,10 @@ route()
       />
       <div v-if="error" role="alert">
         <p>{{ error }}</p>
-        <button class="soft" @click="back">Go back</button>
+        <div class="row">
+          <button class="primary" @click="route(retrySong)">Try again</button>
+          <button class="soft" @click="back">Go back</button>
+        </div>
       </div>
       <template v-else>
         <section
@@ -362,7 +412,7 @@ route()
         </section>
       </template>
       <footer>
-        <p><Disc3 /> Lyrics by LRCLIB · Play music separately</p>
+        <p><Disc3 /> Play music separately</p>
         <p>
           <span
             >Made by

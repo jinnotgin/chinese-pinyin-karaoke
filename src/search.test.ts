@@ -1,5 +1,10 @@
 import { expect, it } from 'vitest'
-import { lookupCatalog, discoveredTitles, rankVersions } from './search'
+import {
+  starter,
+  lookupCatalog,
+  discoveredTitles,
+  rankVersions,
+} from './search'
 import { matchGroup } from './musicbrainz'
 
 it.each([
@@ -31,7 +36,7 @@ it('ranks discoveries by artist, title, length and timing', () => {
     offset: 2,
     total: 2,
   })
-  const title = lookupCatalog('hong dou Faye Wong', extra)[0]
+  const title = extra[0]
   expect(title.lengths).toEqual([240, 242])
   const song = {
     id: 1,
@@ -70,4 +75,38 @@ it('requires a single release group matching both artist and album', () => {
   ).toBeNull()
   expect(matchGroup([release], 'Other', '紅豆')).toBeNull()
   expect(matchGroup([release], '王菲', '紅豆 Live')).toBeNull()
+})
+
+it('finds curated songs with stage names and prefers synced matches', () => {
+  expect(lookupCatalog('feng jay chou')[0].known?.id).toBe(15862879)
+  expect(lookupCatalog('hong dou Faye Wong')[0].known?.trackName).toBe('红豆')
+  const title = lookupCatalog('feng jay chou')[0]
+  const song = {
+    id: 1,
+    trackName: '枫',
+    artistName: '周杰伦',
+    duration: 277,
+    syncedLyrics: 'timed',
+  }
+  expect(
+    rankVersions(title, [
+      { ...song, id: 2, artistName: 'Other' },
+      { ...song, id: 3, instrumental: true },
+      { ...song, id: 4, syncedLyrics: ' ' },
+      { ...song, id: 5, plainLyrics: 'plain', syncedLyrics: '' },
+      song,
+    ]).map((s) => s.id),
+  ).toEqual([1, 5, 2])
+})
+
+it('ships unique song keys and usable recording links', () => {
+  const links = starter.filter((row) => row.known)
+  expect(new Set(starter.map((t) => t.key)).size).toBe(starter.length)
+  expect(new Set(starter.map((t) => t.artistName)).size).toBeGreaterThanOrEqual(
+    200,
+  )
+  expect(links.length).toBeGreaterThan(300)
+  expect(
+    links.every((row) => row.known!.duration > 0 && row.known!.id > 0),
+  ).toBe(true)
 })
