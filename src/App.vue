@@ -8,7 +8,6 @@ import {
   House,
   CloudOff,
   Trash2,
-  Disc3,
 } from '@lucide/vue'
 import SettingsPage from './components/SettingsPage.vue'
 import Cover from './components/Cover.vue'
@@ -412,7 +411,20 @@ route()
         </section>
       </template>
       <footer>
-        <p><Disc3 /> Play music separately</p>
+        <p class="credits">
+          <span>
+            Lyrics from
+            <a href="https://lrclib.net/" target="_blank" rel="noopener"
+              >LRCLIB</a
+            >
+          </span>
+          <span>
+            Song data from
+            <a href="https://musicbrainz.org/" target="_blank" rel="noopener"
+              >MusicBrainz</a
+            >
+          </span>
+        </p>
         <p>
           <span
             >Made by

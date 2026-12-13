@@ -187,8 +187,30 @@ footer {
   flex-direction: column;
   gap: 8px;
   font-size: 13px;
-  margin: 32px auto 0;
+  margin: 22px auto 0;
   text-align: center;
+}
+footer .credits {
+  gap: 0 16px;
+  font-size: 12px;
+  line-height: 28px;
+}
+footer .credits a {
+  display: inline-block;
+  color: inherit;
+  font-weight: 400;
+  text-decoration-color: color-mix(in srgb, currentColor 45%, transparent);
+  text-underline-offset: 3px;
+}
+footer .credits a:hover,
+footer .credits a:focus-visible {
+  color: var(--accent);
+  text-decoration-color: currentColor;
+}
+@media (max-width: 365px) {
+  footer .credits {
+    flex-direction: column;
+  }
 }
 footer p {
   display: flex;
@@ -206,9 +228,11 @@ footer a {
   text-underline-offset: 4px;
 }
 footer a.version {
+  border-inline-start: 1px solid var(--line);
+  padding-inline-start: 10px;
   color: inherit;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 400;
   text-decoration: none;
   opacity: 0.7;

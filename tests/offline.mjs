@@ -96,6 +96,14 @@ try {
   await page.getByRole('button', { name: 'Go back' }).click()
   await page.getByText('最長的電影', { exact: false }).waitFor()
   const footer = page.locator('footer')
+  for (const [name, url] of [
+    ['LRCLIB', 'https://lrclib.net/'],
+    ['MusicBrainz', 'https://musicbrainz.org/'],
+  ]) {
+    const link = footer.getByRole('link', { name, exact: true })
+    assert.equal(await link.getAttribute('href'), url)
+    assert.equal(await link.getAttribute('target'), '_blank')
+  }
   await footer
     .getByText('Made by Jin · © ' + new Date().getFullYear(), { exact: false })
     .waitFor()
