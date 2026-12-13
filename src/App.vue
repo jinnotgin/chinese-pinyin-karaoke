@@ -378,7 +378,6 @@ route()
             :aria-label="
               'View project on GitHub (version ' + commit.slice(0, 7) + ')'
             "
-            :title="'Version ' + commit"
             >{{ commit.slice(0, 7) }}</a
           >
         </p>
