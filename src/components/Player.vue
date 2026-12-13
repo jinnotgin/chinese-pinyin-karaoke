@@ -1,0 +1,671 @@
+<script setup lang="ts">
+import { computed, ref, watch, onMounted, onUnmounted, nextTick } from 'vue'
+import {
+  ArrowLeft,
+  Heart,
+  SlidersHorizontal,
+  Play,
+  Pause,
+  AudioLines,
+  RotateCcw,
+  X,
+  Undo2,
+  Redo2,
+  LocateFixed,
+  Pencil,
+  Check,
+} from '@lucide/vue'
+import Listen from './Listen.vue'
+import ThemePicker from './ThemePicker.vue'
+import Cover from './Cover.vue'
+import { read, save, time, type Song } from '../catalog'
+import {
+  timeline,
+  current,
+  lrcFile,
+  pronunciation,
+  type Token,
+} from '../lyrics'
+const { song, favorite, notice } = defineProps<{
+  song: Song
+  favorite: boolean
+  notice: string
+}>()
+defineEmits(['back', 'favorite'])
+const settings = ref<HTMLDialogElement>(),
+  edit = ref<HTMLDialogElement>(),
+  scroll = ref<HTMLElement>()
+const prefs = ref(
+  read('display', {
+    mode: 'marks',
+    script: 'char' as 'char' | 'tw' | 'cn',
+    size: 28,
+    layout: 'both',
+  }),
+)
+watch(prefs, (v) => save('display', v), { deep: true })
+const length = ref(read('duration:' + song.id, 0))
+const original = computed(() => timeline(song, length.value))
+const saved = ref(read<number[]>('timing:' + song.id, []))
+const custom = computed(
+  () =>
+    saved.value.length > 0 &&
+    saved.value.length === original.value.lines.length,
+)
+const track = computed(() => {
+  const t = original.value
+  if (!custom.value) return t
+  return {
+    ...t,
+    lines: t.lines.map((line, i) => ({ ...line, at: saved.value[i] })),
+  }
+})
+const marking = ref(false),
+  marks = ref<number[]>([])
+function startTiming() {
+  settings.value?.close()
+  editing.value = false
+  pause()
+  seek(0)
+  marks.value = []
+  marking.value = true
+}
+function stamp() {
+  if (!running.value) {
+    toggle()
+    return
+  }
+  if (position.value <= (marks.value.at(-1) ?? -1)) return
+  marks.value.push(position.value)
+  if (marks.value.length === track.value.lines.length) {
+    saved.value = marks.value
+    save('timing:' + song.id, saved.value)
+    marking.value = false
+  }
+}
+function resetTiming() {
+  saved.value = []
+  save('timing:' + song.id, [])
+}
+function download() {
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(
+    new Blob([lrcFile(track.value.lines)], {
+      type: 'text/plain;charset=utf-8',
+    }),
+  )
+  a.download = song.trackName + '.lrc'
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000)
+}
+const position = ref(
+    Math.min(track.value.duration, read('resume:' + song.id, 0)),
+  ),
+  running = ref(false),
+  detached = ref(false)
+const index = computed(() =>
+  marking.value
+    ? marks.value.length
+    : current(track.value.lines, position.value),
+)
+const tokens = ref<Token[][]>([]),
+  status = ref('Loading pinyin…')
+const changes = ref(read<Record<string, string>>('corrections:' + song.id, {}))
+const editing = ref(false),
+  word = ref(''),
+  key = ref(''),
+  character = ref('')
+let anchor = 0,
+  timer = 0,
+  worker: Worker | undefined,
+  lock: WakeLockSentinel | undefined
+async function wake() {
+  if (document.hidden || !running.value || !navigator.wakeLock) return
+  try {
+    const acquired = await navigator.wakeLock.request('screen')
+    if (running.value) lock = acquired
+    else acquired.release()
+  } catch {
+    /* unavailable in power saving mode */
+  }
+}
+function pause() {
+  running.value = false
+  cancelAnimationFrame(timer)
+  lock?.release()
+  lock = undefined
+}
+function tick() {
+  const elapsed = (performance.now() - anchor) / 1000
+  position.value = Math.min(track.value.duration, elapsed)
+  if (position.value >= track.value.duration) pause()
+  else timer = requestAnimationFrame(tick)
+}
+function toggle() {
+  if (running.value) {
+    pause()
+    return
+  }
+  if (position.value >= track.value.duration) {
+    seek(0)
+    marks.value = []
+  }
+  follow()
+  anchor = performance.now() - position.value * 1000
+  running.value = true
+  wake()
+  tick()
+}
+function sync(t: number) {
+  if (t >= track.value.duration) {
+    status.value = 'Outside song duration'
+    return
+  }
+  seek(t)
+  if (!running.value) toggle()
+}
+function seek(t: number) {
+  position.value = Math.max(0, Math.min(track.value.duration, t))
+  anchor = performance.now() - position.value * 1000
+  follow()
+}
+function center(smooth = true) {
+  const container = scroll.value
+  const line = container?.children[Math.max(index.value, 0)] as
+    HTMLElement | undefined
+  if (!container || !line) return
+  container.scrollTo({
+    top: line.offsetTop + line.offsetHeight / 2 - container.clientHeight / 2,
+    behavior:
+      smooth && !matchMedia('(prefers-reduced-motion: reduce)').matches
+        ? 'smooth'
+        : 'instant',
+  })
+}
+function follow() {
+  detached.value = false
+  nextTick(() => center())
+}
+watch(
+  index,
+  () => {
+    if (!detached.value) center()
+  },
+  { flush: 'post' },
+)
+watch(prefs, () => nextTick(() => center(false)), { deep: true })
+function changeLength(e: Event) {
+  const n = (e.target as HTMLInputElement).valueAsNumber
+  if (n >= 1 && Number.isFinite(n)) {
+    resetTiming()
+    length.value = n
+    save('duration:' + song.id, n)
+    seek(position.value)
+  }
+}
+function select(i: number, j: number, t: Token) {
+  if (!editing.value || !t.py) return
+  key.value = i + '-' + j
+  word.value = changes.value[key.value] ?? t.py
+  character.value = t.char
+  edit.value?.showModal()
+}
+function correct(reset = false) {
+  if (reset) delete changes.value[key.value]
+  else if (word.value.trim())
+    changes.value[key.value] = word.value.trim().toLowerCase()
+  save('corrections:' + song.id, changes.value)
+  edit.value?.close()
+}
+function remember() {
+  if (marking.value) return
+  save(
+    'resume:' + song.id,
+    position.value >= track.value.duration ? 0 : position.value,
+  )
+}
+function reflow() {
+  if (!detached.value) center(false)
+}
+onMounted(() => {
+  worker = new Worker(new URL('../pinyin.worker.ts', import.meta.url), {
+    type: 'module',
+  })
+  worker.onmessage = ({ data }) => {
+    tokens.value = data.tokens
+    status.value = data.expanded ? '' : 'Basic dictionary only'
+    worker?.terminate()
+    nextTick(reflow)
+  }
+  worker.onerror = () => {
+    status.value = 'Pinyin unavailable. Reopen to retry.'
+  }
+  worker.postMessage(track.value.lines.map((l) => l.text))
+  window.addEventListener('pagehide', remember)
+  window.addEventListener('resize', reflow)
+  document.addEventListener('visibilitychange', wake)
+  nextTick(reflow)
+})
+onUnmounted(() => {
+  remember()
+  window.removeEventListener('pagehide', remember)
+  pause()
+  worker?.terminate()
+  window.removeEventListener('resize', reflow)
+  document.removeEventListener('visibilitychange', wake)
+})
+function cancelTiming() {
+  marking.value = false
+  pause()
+}
+function restart() {
+  seek(0)
+  marks.value = []
+}
+function toggleEditing() {
+  pause()
+  editing.value = !editing.value
+}
+</script>
+<template>
+  <div class="player">
+    <div class="row head">
+      <button class="icon" aria-label="Go back" @click="$emit('back')">
+        <ArrowLeft />
+      </button>
+      <Cover :id="song.id" />
+      <div class="title">
+        {{ song.trackName }}<small>{{ song.artistName }}</small>
+      </div>
+      <button
+        v-if="song.id"
+        class="icon"
+        aria-label="Favourite"
+        :aria-pressed="favorite"
+        @click="$emit('favorite')"
+      >
+        <Heart
+          :fill="favorite ? 'currentColor' : 'none'"
+          :class="{ green: favorite }"
+        />
+      </button>
+      <ThemePicker />
+      <button
+        class="icon"
+        aria-label="Lyrics settings"
+        @click="settings?.showModal()"
+      >
+        <SlidersHorizontal />
+      </button>
+    </div>
+    <div class="mode">
+      <AudioLines />
+      {{
+        marking
+          ? 'Tap at each line start'
+          : custom
+            ? 'Your timing'
+            : track.exact
+              ? 'Synced lyrics'
+              : 'Estimated timing'
+      }}
+      <span>·</span> {{ status || notice || 'Play music separately' }}
+    </div>
+    <div
+      class="lyrics"
+      ref="scroll"
+      @wheel="detached = true"
+      @touchmove="detached = true"
+      :style="{ '--size': prefs.size + 'px' }"
+    >
+      <button
+        v-for="(line, i) in track.lines"
+        :aria-current="i === index ? 'true' : undefined"
+        :key="i"
+        :class="{ active: i === index, past: i < index }"
+        @click="!editing && !marking && sync(line.at)"
+      >
+        <template v-if="tokens[i] && line.text">
+          <span
+            v-for="(t, j) in tokens[i]"
+            :key="j"
+            :class="{ editable: editing && t.py }"
+            @click="select(i, j, t)"
+          >
+            <b v-if="t.py && prefs.layout !== 'han'">{{
+              pronunciation(changes[i + '-' + j] || t.py, prefs.mode)
+            }}</b>
+            <span v-if="!t.py || prefs.layout !== 'py'">{{
+              t[prefs.script]
+            }}</span>
+          </span></template
+        >
+        <template v-else>{{ line.text || '♪' }}</template>
+      </button>
+    </div>
+    <div class="deck">
+      <div class="tools marking" v-if="marking">
+        <button class="soft" @click="cancelTiming">Cancel</button
+        ><button class="primary" @click="stamp">
+          {{
+            running
+              ? 'Mark line ' + (marks.length + 1) + ' / ' + track.lines.length
+              : 'Start clock'
+          }}
+        </button>
+      </div>
+      <div class="tools" v-else>
+        <Listen @sync="sync" />
+        <button v-if="editing" class="soft" @click="editing = false">
+          <Check /> Done editing
+        </button>
+        <button v-else-if="detached" class="soft" @click="follow">
+          <LocateFixed /> Follow lyrics
+        </button>
+        <small v-else>{{
+          index < 0
+            ? 'First line at ' + time(track.lines[0]?.at || 0)
+            : 'Tap any line to sync'
+        }}</small>
+        <small v-if="editing">Tap a character to change its pinyin</small>
+      </div>
+      <input
+        type="range"
+        min="0"
+        :disabled="marking"
+        step=".01"
+        :max="track.duration"
+        :value="position"
+        aria-label="Song position"
+        @input="seek(($event.target as HTMLInputElement).valueAsNumber)"
+      />
+      <div class="times">
+        <span>{{ time(position) }}</span><span>{{ time(track.duration) }}</span>
+      </div>
+      <div class="transport">
+        <button aria-label="Restart" @click="restart">
+          <RotateCcw />
+        </button>
+        <button @click="seek(position - 0.5)"><Undo2 />−0.5s</button>
+        <button
+          class="primary"
+          :aria-label="running ? 'Pause sync' : 'Start sync'"
+          @click="toggle"
+        >
+          <Pause v-if="running" fill="currentColor" /><Play
+            v-else
+            fill="currentColor"
+          />
+        </button>
+        <button @click="seek(position + 0.5)"><Redo2 />+0.5s</button>
+        <button
+          :disabled="marking"
+          aria-label="Edit pronunciation"
+          :class="{ green: editing }"
+          @click="toggleEditing"
+        >
+          <Pencil />
+        </button>
+      </div>
+    </div>
+    <dialog ref="settings" @click.self="settings?.close()">
+      <section>
+        <div class="row">
+          <h2>Lyrics settings</h2>
+          <button class="icon" aria-label="Close" @click="settings?.close()">
+            <X />
+          </button>
+        </div>
+        <label
+          >Pronunciation<select v-model="prefs.mode">
+            <option value="marks">Tone marks · nǚ</option>
+            <option value="plain">No tones · nü</option>
+            <option value="keyboard">Keyboard · nu</option>
+            <option value="numbers">Numbers · nü3</option>
+          </select></label
+        >
+        <label
+          >Characters<select v-model="prefs.script">
+            <option value="char">Original</option>
+            <option value="cn">Simplified</option>
+            <option value="tw">Traditional</option>
+          </select></label
+        >
+        <label
+          >Show<select v-model="prefs.layout">
+            <option value="both">Pinyin & Chinese</option>
+            <option value="py">Pinyin only</option>
+            <option value="han">Chinese only</option>
+          </select></label
+        >
+        <label
+          >Size · {{ prefs.size
+          }}<input type="range" min="18" max="44" v-model.number="prefs.size"
+        /></label>
+        <label v-if="!track.exact && !marking"
+          >Duration (seconds)<input
+            type="number"
+            min="1"
+            :value="track.duration"
+            @change="changeLength"
+        /></label>
+        <div class="tabs" v-if="!marking">
+          <button @click="startTiming">Tap to time</button>
+          <button @click="download">Export LRC</button>
+          <button v-if="custom" @click="resetTiming">Reset timing</button>
+        </div>
+        <button class="primary full" @click="settings?.close()">Done</button>
+      </section>
+    </dialog>
+    <dialog ref="edit" @click.self="edit?.close()">
+      <section>
+        <div class="row">
+          <h2>Pronunciation · {{ character }}</h2>
+          <button class="icon" aria-label="Cancel" @click="edit?.close()">
+            <X />
+          </button>
+        </div>
+        <label
+          >Pinyin<input
+            type="text"
+            v-model="word"
+            maxlength="14"
+            @keydown.enter="correct()"
+        /></label>
+        <div class="row">
+          <button class="soft" @click="correct(true)">Reset</button
+          ><button class="primary" @click="correct()">Save reading</button>
+        </div>
+      </section>
+    </dialog>
+  </div>
+</template>
+<style scoped>
+.player {
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  background:
+    radial-gradient(ellipse at 50% 28%, var(--backdrop) 0, transparent 78%),
+    var(--canvas);
+  padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
+}
+.head,
+.deck {
+  width: min(100%, 760px);
+  padding: 20px;
+}
+.head .art {
+  width: 46px;
+}
+.mode {
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #beb6d1;
+}
+.mode svg {
+  color: var(--accent);
+  width: 16px;
+}
+.lyrics {
+  overflow: auto;
+  position: relative;
+  width: min(100%, 960px);
+  flex: 1;
+  scrollbar-width: none;
+  mask-image: linear-gradient(transparent, black 16% 84%, transparent);
+  padding: 0 14px;
+}
+.lyrics:before,
+.lyrics:after {
+  content: '';
+  display: block;
+  height: 24%;
+}
+.lyrics button {
+  display: flex;
+  width: 100%;
+  flex-wrap: wrap;
+  align-items: baseline;
+  padding: 17px 0;
+  font-size: var(--size);
+  font-weight: 400;
+  font-synthesis: none;
+  gap: 8px 0;
+  color: #c2bdd0;
+  white-space: pre-wrap;
+  transition: color 0.25s;
+}
+.lyrics button > span {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 0.32em;
+}
+.lyrics b {
+  font-size: 0.68em;
+  font-weight: 600;
+  padding: 0 0.18em;
+  margin-bottom: 4px;
+}
+.lyrics .past {
+  color: #a8a1b3;
+}
+.lyrics .active {
+  color: var(--accent);
+  text-shadow: 0 0 32px color-mix(in srgb, var(--accent) 20%, transparent);
+}
+.editable {
+  text-decoration: underline;
+  text-decoration-style: dotted;
+}
+.tools {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.deck {
+  text-align: center;
+  padding: 8px 24px 28px;
+}
+input[type='range'] {
+  width: 100%;
+  margin: 0;
+  accent-color: var(--accent);
+  height: 36px;
+}
+.times,
+.transport,
+label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.times {
+  font-variant-numeric: tabular-nums;
+  color: var(--dim);
+  font-size: 13px;
+}
+.transport {
+  max-width: 410px;
+  margin: 8px auto 0;
+}
+.transport button {
+  flex-direction: column;
+  font-size: 12px;
+  gap: 4px;
+  width: 44px;
+}
+.transport .primary {
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+}
+.transport .primary svg {
+  width: 25px;
+  height: 25px;
+}
+label {
+  margin: 20px 0;
+  gap: 14px;
+  font-size: 14px;
+}
+select,
+label input:not([type='range']) {
+  background: var(--control);
+  padding: 12px;
+  border-radius: 12px;
+  max-width: 62%;
+}
+label input[type='range'] {
+  max-width: 60%;
+}
+@media (max-width: 540px) {
+  .head {
+    padding: 12px 8px;
+    gap: 6px;
+  }
+  .deck {
+    padding: 6px 20px 20px;
+  }
+  .lyrics button {
+    padding: 14px 0;
+  }
+}
+@media (max-height: 500px) {
+  .head {
+    padding: 2px;
+  }
+  .deck {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 3px 12px;
+  }
+  .deck .tools:not(.marking),
+  .mode,
+  .times {
+    display: none;
+  }
+  .deck .tools {
+    gap: 2px;
+    flex-wrap: nowrap;
+  }
+  .deck:has(.tools .primary) input {
+    display: none;
+  }
+  .transport {
+    gap: 8px;
+    margin: 0;
+  }
+  .transport .primary {
+    width: 44px;
+    height: 44px;
+  }
+}
+</style>
