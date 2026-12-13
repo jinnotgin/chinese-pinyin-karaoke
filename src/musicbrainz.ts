@@ -243,12 +243,14 @@ async function cachedCover(group: string): Promise<Blob | undefined> {
 async function favoriteGroups(
   lookup: (key: string) => Promise<string | undefined>,
 ) {
-  const ids = new Set(read<number[]>('favorites', []))
+  const songs = read<Song[]>('favoriteSongs', [])
   const protectedGroups = new Set<string>()
   const keys = new Set<string>()
-  for (const id of ids) if (groups[id]) protectedGroups.add(groups[id])
-  for (const song of read<Song[]>('recent', [])) {
-    if (!ids.has(song.id) || groups[song.id]) continue
+  for (const song of songs) {
+    if (groups[song.id]) {
+      protectedGroups.add(groups[song.id])
+      continue
+    }
     const key = albumKey(song)
     if (key) keys.add(key)
   }

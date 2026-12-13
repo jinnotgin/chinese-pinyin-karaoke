@@ -173,7 +173,7 @@ function near(a: string, b: string) {
   }
   return prev[b.length] <= limit
 }
-function score(q: string, row: Title) {
+function score(q: string, row: Pick<Title, 'aliases' | 'forms'>) {
   let best = 0
   for (const alias of row.aliases) {
     if (q === alias) return 90
@@ -195,8 +195,10 @@ function score(q: string, row: Title) {
   }
   return best
 }
+const normalizeQuery = (query: string) =>
+  compact(query).replace(/([a-z])[1-5]/g, '$1')
 export function lookupCatalog(query: string, extra: Title[] = []) {
-  const q = compact(query).replace(/([a-z])[1-5]/g, '$1')
+  const q = normalizeQuery(query)
   if (!q) return []
   const seen = new Set<string>()
   return [...starter, ...extra]
@@ -248,11 +250,33 @@ export function rankVersions(title: Title, rows: Song[]) {
     .map((x) => x.song)
 }
 
+const byKey = new Map(starter.map((row) => [row.key, row]))
+const byRecording = new Map(
+  starter.flatMap((row) => (row.known ? [[row.known.id, row] as const] : [])),
+)
+const savedIndex = new WeakMap<Song, Pick<Title, 'aliases' | 'forms'>>()
+
 export function matchesSaved(query: string, s: Song) {
-  const q = compact(query)
+  const q = normalizeQuery(query)
+  if (!q) return false
+  let row = savedIndex.get(s)
+  if (!row) {
+    const known =
+      (s.catalogKey && byKey.get(s.catalogKey)) || byRecording.get(s.id)
+    const artist = compact(s.artistName)
+    const aliases =
+      known?.aliases ??
+      starter.find((t) => t.aliases.includes(artist))?.aliases ??
+      []
+    row = {
+      aliases: [...new Set([...forms(s.artistName), ...aliases])],
+      forms: [...new Set([...forms(s.trackName), ...(known?.forms ?? [])])],
+    }
+    savedIndex.set(s, row)
+  }
   return (
-    !!q &&
-    (compact(s.trackName + s.artistName).includes(q) ||
-      forms(s.trackName).some((f) => f === q || near(q, f)))
+    score(q, row) > 0 ||
+    row.aliases.some((a) => a.includes(q)) ||
+    compact(s.trackName + s.artistName).includes(q)
   )
 }

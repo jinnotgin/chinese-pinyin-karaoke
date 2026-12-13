@@ -142,6 +142,27 @@ h2 {
 .page-heading .icon {
   margin-left: -10px;
 }
+.favorite-filter {
+  min-height: 46px;
+  padding: 0 12px;
+  margin-bottom: 10px;
+  border-radius: 10px;
+  background: var(--control);
+  color: var(--dim);
+  gap: 8px;
+}
+.favorite-filter:focus-within {
+  outline: 1px solid var(--accent);
+}
+.favorite-filter input {
+  height: 44px;
+}
+.favorite-filter input::-webkit-search-cancel-button {
+  display: none;
+}
+.favorite-filter .icon {
+  margin: 0 -10px 0 -6px;
+}
 .see-all {
   font-size: 14px;
   gap: 3px;

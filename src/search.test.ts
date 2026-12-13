@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest'
 import {
   starter,
+  matchesSaved,
   lookupCatalog,
   discoveredTitles,
   rankVersions,
@@ -127,4 +128,23 @@ it('evicts non-favourites first and only displaces favourites for another favour
     'recent',
     'saved',
   ])
+})
+
+it('filters saved songs by fuzzy artist and title forms', () => {
+  const song = {
+    id: 123,
+    trackName: '龍捲風',
+    artistName: '周杰倫',
+    duration: 200,
+  }
+  for (const q of [
+    'longjaunfeng',
+    'zhou jielnu',
+    'Jay Chou ljf',
+    'ljf zjl',
+    '周杰伦',
+    'long2juan3feng1',
+  ])
+    expect(matchesSaved(q, song), q).toBe(true)
+  expect(matchesSaved('unrelated', song)).toBe(false)
 })

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watchEffect, onUnmounted, computed } from 'vue'
+import { ref, shallowRef, watchEffect, onUnmounted, computed } from 'vue'
 import {
   Settings,
   Heart,
@@ -8,6 +8,8 @@ import {
   House,
   CloudOff,
   Trash2,
+  ListFilter,
+  X,
 } from '@lucide/vue'
 import SettingsPage from './components/SettingsPage.vue'
 import Cover from './components/Cover.vue'
@@ -51,14 +53,32 @@ const recent = ref(
     ),
   ),
 )
-const favorites = ref(read<number[]>('favorites', []))
+function loadFavorites() {
+  const saved = read<Song[] | null>('favoriteSongs', null)
+  if (saved) return saved
+  // Older versions stored only IDs and relied on Recent for song details.
+  const ids = new Set(read<number[]>('favorites', []))
+  const songs = recent.value.filter((s) => ids.has(s.id))
+  if (ids.size) save('favoriteSongs', songs)
+  return songs
+}
+const favoriteSongs = ref(loadFavorites())
+const favorites = computed(() => new Set(favoriteSongs.value.map((s) => s.id)))
+const favoriteVisit = shallowRef<Song[]>([])
+const favoriteFilter = ref('')
+const matchSaved = shallowRef<typeof import('./search').matchesSaved>()
 const online = ref(navigator.onLine)
 function connectivity() {
   online.value = navigator.onLine
 }
 const sections = computed(() => {
   if (page.value === 'favorites') {
-    const songs = recent.value.filter((s) => favorites.value.includes(s.id))
+    const q = favoriteFilter.value.trim()
+    const matches = matchSaved.value
+    const songs =
+      q && matches
+        ? favoriteVisit.value.filter((s) => matches(q, s))
+        : favoriteVisit.value
     return [{ title: pageTitle.value, songs, saved: true }]
   }
   if (page.value === 'recent')
@@ -70,29 +90,59 @@ const sections = computed(() => {
     ? [{ title: 'Karaoke picks', songs: picks, saved: false }]
     : []
 })
-function favorite(id: number) {
-  favorites.value = favorites.value.includes(id)
-    ? favorites.value.filter((i) => i !== id)
-    : [...favorites.value, id]
-  save('favorites', favorites.value)
+function saveFavorite(item: Song, keep: boolean) {
+  const others = favoriteSongs.value.filter((s) => s.id !== item.id)
+  favoriteSongs.value = keep ? [item, ...others] : others
+  save('favoriteSongs', favoriteSongs.value)
 }
-async function forget({ id, trackName }: Song) {
-  if (
-    !confirm(
-      `Remove “${display(trackName)}” from this device? This also deletes its offline lyrics, favourite, timing and pronunciation edits.`,
-    )
-  )
-    return
+function songDetails(item: Song): Song {
+  const { id, trackName, artistName, albumName, duration, catalogKey } = item
+  return {
+    id,
+    trackName,
+    artistName,
+    albumName,
+    duration,
+    catalogKey,
+    hasTiming: item.hasTiming ?? !!item.syncedLyrics,
+  }
+}
+// An unhearted row can still be restored until this visit ends.
+const pendingDeletes = new Set(read<number[]>('pendingDeletes', []))
+function clearSong(id: number) {
   const choices = read<Record<string, number>>('catalogChoices', {})
   for (const key of Object.keys(choices))
     if (choices[key] === id) delete choices[key]
   save('catalogChoices', choices)
-  await remove(id).catch(() => {})
   for (const prefix of ['timing', 'duration', 'corrections', 'resume'])
     save(prefix + ':' + id, null)
+  void remove(id).catch(() => {})
+}
+function finishDeletes(opening: number) {
+  if (!pendingDeletes.size) return
+  for (const id of pendingDeletes) {
+    if (id === opening) continue
+    if (!favorites.value.has(id) && !recent.value.some((s) => s.id === id))
+      clearSong(id)
+    pendingDeletes.delete(id)
+  }
+  save('pendingDeletes', [...pendingDeletes])
+}
+function favorite(item: Song) {
+  saveFavorite(songDetails(item), !favorites.value.has(item.id))
+  if (
+    page.value === 'favorites' &&
+    !recent.value.some((s) => s.id === item.id)
+  ) {
+    if (favorites.value.has(item.id)) pendingDeletes.delete(item.id)
+    else pendingDeletes.add(item.id)
+    save('pendingDeletes', [...pendingDeletes])
+  }
+}
+function removeRecent(id: number) {
   recent.value = recent.value.filter((s) => s.id !== id)
   save('recent', recent.value)
-  if (favorites.value.includes(id)) favorite(id)
+  if (!favorites.value.has(id)) clearSong(id)
 }
 let retrySong: Song | undefined
 let controller: AbortController
@@ -143,6 +193,7 @@ async function route(preview?: Song) {
       location.pathname + (p.size ? '?' + p : ''),
     )
   }
+  finishDeletes(p.has('song') ? Number(p.get('song')) : NaN)
   settingsOpen.value = p.has('settings')
   window.scrollTo(0, 0)
   if (settingsOpen.value) return
@@ -152,6 +203,14 @@ async function route(preview?: Song) {
     : p.has('recent')
       ? 'recent'
       : 'home'
+  if (page.value === 'favorites') {
+    // Heart changes replace the saved list. Keep this visit's rows in place.
+    favoriteVisit.value = favoriteSongs.value
+    favoriteFilter.value = ''
+    void import('./search').then(({ matchesSaved }) => {
+      matchSaved.value = matchesSaved
+    })
+  }
   query.value = p.get('q') || ''
   retrySong = undefined
   error.value = notice.value = ''
@@ -167,6 +226,7 @@ async function route(preview?: Song) {
       const known =
         preview ??
         recent.value.find((s) => s.id === id) ??
+        favoriteSongs.value.find((s) => s.id === id) ??
         picks.find((s) => s.id === id)
       retrySong = known
       pending.value = known ?? {
@@ -225,21 +285,10 @@ async function route(preview?: Song) {
           if (!signal.aborted) notice.value = 'Offline storage unavailable.'
         })
         if (signal.aborted) return
-        const { trackName, artistName, albumName, duration, syncedLyrics } =
-          item
-        recent.value = [
-          {
-            id,
-            trackName,
-            artistName,
-            albumName,
-            duration,
-            catalogKey,
-            hasTiming: !!syncedLyrics,
-          },
-          ...recent.value.filter((s) => s.id !== id),
-        ]
+        const details = songDetails(item)
+        recent.value = [details, ...recent.value.filter((s) => s.id !== id)]
         save('recent', recent.value)
+        if (favorites.value.has(id)) saveFavorite(details, true)
       }
     }
   } catch {
@@ -286,9 +335,9 @@ route()
     :song="playerSong"
     :fetching="!!pending"
     :notice="notice"
-    :favorite="favorites.includes(playerSong.id)"
+    :favorite="favorites.has(playerSong.id)"
     @back="back"
-    @favorite="favorite(playerSong.id)"
+    @favorite="favorite(playerSong)"
   />
   <div v-else-if="!settingsOpen" class="shell">
     <header class="row">
@@ -320,7 +369,7 @@ route()
       <p v-if="!online" class="row">
         <CloudOff />
         {{
-          recent.length
+          recent.length || favoriteSongs.length
             ? 'Offline · Open a saved song'
             : 'Offline · Connect to search for songs'
         }}
@@ -362,7 +411,40 @@ route()
             </button>
             <h1>{{ section.title }}</h1>
           </div>
-          <p v-if="!section.songs.length">
+          <div
+            v-if="page === 'favorites' && favoriteVisit.length"
+            class="favorite-filter row"
+          >
+            <ListFilter class="green" aria-hidden="true" />
+            <input
+              v-model="favoriteFilter"
+              type="search"
+              aria-label="Filter favourites by song, artist or pinyin"
+              placeholder="Filter favourites"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <small aria-live="polite"
+              >{{ section.songs.length }} / {{ favoriteVisit.length }}</small
+            >
+            <button
+              v-if="favoriteFilter"
+              class="icon"
+              aria-label="Clear favourites filter"
+              @click="favoriteFilter = ''"
+            >
+              <X />
+            </button>
+          </div>
+          <p
+            v-if="
+              !section.songs.length && favoriteFilter && page === 'favorites'
+            "
+            role="status"
+          >
+            No favourites match this filter.
+          </p>
+          <p v-else-if="!section.songs.length">
             {{
               page === 'favorites'
                 ? 'Tap the heart on a song to save it here.'
@@ -382,22 +464,18 @@ route()
             <button
               v-if="section.saved"
               class="icon"
-              :class="{ green: favorites.includes(s.id) }"
+              :class="{ green: favorites.has(s.id) }"
               :aria-label="'Favourite ' + display(s.trackName)"
-              :aria-pressed="favorites.includes(s.id)"
-              @click="favorite(s.id)"
+              :aria-pressed="favorites.has(s.id)"
+              @click="favorite(s)"
             >
-              <Heart
-                :fill="favorites.includes(s.id) ? 'currentColor' : 'none'"
-              />
+              <Heart :fill="favorites.has(s.id) ? 'currentColor' : 'none'" />
             </button>
             <button
               v-if="page === 'recent'"
               class="icon"
-              :aria-label="
-                'Remove ' + display(s.trackName) + ' from this device'
-              "
-              @click="forget(s)"
+              :aria-label="'Remove ' + display(s.trackName) + ' from Recent'"
+              @click="removeRecent(s.id)"
             >
               <Trash2 />
             </button>

@@ -295,19 +295,48 @@ try {
   await recent.getByText('Test track').waitFor()
   await page.getByRole('button', { name: 'Favourites', exact: true }).click()
   await page.getByRole('heading', { name: 'Favourites' }).waitFor()
-  await page.getByRole('button', { name: 'Favourite Test track' }).click()
-  await page.getByText(/Tap the heart/).waitFor()
+  const rowHeart = page.getByRole('button', { name: 'Favourite Test track' })
+  const filter = page.getByRole('searchbox', { name: /Filter favourites/ })
+  await filter.fill('nothing matches')
+  await page.getByText('No favourites match this filter.').waitFor()
+  await filter.fill('ce shi ge shou')
+  await rowHeart.click()
+  assert.equal(await rowHeart.getAttribute('aria-pressed'), 'false')
+  await page.getByLabel('Clear favourites filter').click()
+  await rowHeart.click()
+  assert.equal(await rowHeart.getAttribute('aria-pressed'), 'true')
+  await rowHeart.click()
   await page.getByRole('button', { name: 'Back to Home' }).click()
   await recent.getByText('Test track').waitFor()
   await page.getByRole('button', { name: 'Favourites', exact: true }).click()
   await page.getByRole('heading', { name: 'Favourites' }).waitFor()
+  await page.getByText(/Tap the heart/).waitFor()
   await page.getByRole('button', { name: 'Home', exact: true }).click()
   await recent.getByRole('button', { name: 'Favourite Test track' }).click()
   await recent.getByRole('button', { name: 'See all' }).click()
   await page.getByRole('heading', { name: 'Recent' }).waitFor()
   assert.equal(new URL(page.url()).search, '?recent')
-  page.once('dialog', (dialog) => dialog.dismiss())
-  await page.getByRole('button', { name: /Remove Test track/ }).click()
+  // Simulate a library saved by the previous version.
+  await page.evaluate((id) => {
+    localStorage.setItem('favorites', JSON.stringify([id]))
+    localStorage.removeItem('favoriteSongs')
+  }, song.id)
+  await page.reload()
+  page.on('dialog', (dialog) => {
+    errors.push(dialog.message())
+    return dialog.dismiss()
+  })
+  await page
+    .getByRole('button', { name: 'Remove Test track from Recent' })
+    .click()
+  await recent.getByText('Songs you open will appear here.').waitFor()
+  await page.reload()
+  await recent.getByText('Songs you open will appear here.').waitFor()
+  await page.getByRole('button', { name: 'Home', exact: true }).click()
+  await page.getByRole('button', { name: 'Favourites', exact: true }).click()
+  await rowHeart.click()
+  await rowHeart.click()
+  await page.reload()
   await page.getByText('Test track').click()
   await page.getByText('nu', { exact: true }).waitFor()
   assert.equal(await musicTip.count(), 0)
@@ -355,6 +384,30 @@ try {
   await page.getByRole('button', { name: 'Favourites', exact: true }).click()
   await page.getByText('Test track').waitFor()
   assert.equal(await page.locator('.entry').count(), 1)
+  await page.getByRole('button', { name: 'Home', exact: true }).click()
+  await recent.getByRole('button', { name: 'See all' }).click()
+  await rowHeart.click()
+  await page
+    .getByRole('button', { name: 'Remove Test track from Recent' })
+    .click()
+  assert.equal(
+    await page.evaluate(
+      (id) => JSON.parse(localStorage.getItem('corrections:' + id)),
+      song.id,
+    ),
+    null,
+  )
+  await page.evaluate(() => localStorage.setItem('resume:1', '25'))
+  await page.getByRole('button', { name: 'Favourite Older 1' }).click()
+  await page.getByRole('button', { name: 'Remove Older 1 from Recent' }).click()
+  await page.getByRole('button', { name: 'Home', exact: true }).click()
+  await page.getByRole('button', { name: 'Favourites', exact: true }).click()
+  await page.getByRole('button', { name: 'Favourite Older 1' }).click()
+  const resume = () =>
+    page.evaluate(() => JSON.parse(localStorage.getItem('resume:1')))
+  assert.equal(await resume(), 25)
+  await page.getByRole('button', { name: 'Home', exact: true }).click()
+  assert.equal(await resume(), null)
   assert.deepEqual(errors, [])
   console.log(
     'Passed search, playback, settings, offline reload, full dictionary and favourites',
