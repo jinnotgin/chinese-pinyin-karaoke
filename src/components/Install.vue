@@ -38,11 +38,11 @@ onUnmounted(() => {
 <template>
   <button
     v-if="!installed"
-    class="soft"
+    class="header-action"
     @click="install"
     aria-label="Install app"
   >
-    <Download /><span class="wide">Install app</span>
+    <Download /><span>Install</span>
   </button>
   <dialog ref="modal" @click.self="modal?.close()">
     <section>

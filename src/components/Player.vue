@@ -3,7 +3,8 @@ import { computed, ref, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import {
   ArrowLeft,
   Heart,
-  SlidersHorizontal,
+  Timer,
+  Settings,
   Play,
   Pause,
   AudioLines,
@@ -15,8 +16,8 @@ import {
   Pencil,
   Check,
 } from '@lucide/vue'
+import { prefs, display } from '../preferences'
 import Listen from './Listen.vue'
-import ThemePicker from './ThemePicker.vue'
 import Cover from './Cover.vue'
 import { read, save, time, type Song } from '../catalog'
 import {
@@ -26,24 +27,22 @@ import {
   pronunciation,
   type Token,
 } from '../lyrics'
-const { song, favorite, notice } = defineProps<{
+const { song, favorite, notice, hiddenPage } = defineProps<{
   song: Song
   favorite: boolean
   notice: string
+  hiddenPage: boolean
 }>()
-defineEmits(['back', 'favorite'])
+defineEmits(['back', 'favorite', 'settings'])
 const settings = ref<HTMLDialogElement>(),
   edit = ref<HTMLDialogElement>(),
   scroll = ref<HTMLElement>()
-const prefs = ref(
-  read('display', {
-    mode: 'marks',
-    script: 'char' as 'char' | 'tw' | 'cn',
-    size: 28,
-    layout: 'both',
-  }),
+watch(
+  () => hiddenPage,
+  (hidden) => {
+    if (!hidden) nextTick(reflow)
+  },
 )
-watch(prefs, (v) => save('display', v), { deep: true })
 const length = ref(read('duration:' + song.id, 0))
 const original = computed(() => timeline(song, length.value))
 const saved = ref(read<number[]>('timing:' + song.id, []))
@@ -207,7 +206,7 @@ function select(i: number, j: number, t: Token) {
   if (!editing.value || !t.py) return
   key.value = i + '-' + j
   word.value = changes.value[key.value] ?? t.py
-  character.value = t.char
+  character.value = t[prefs.value.script]
   edit.value?.showModal()
 }
 function correct(reset = false) {
@@ -275,7 +274,8 @@ function toggleEditing() {
       </button>
       <Cover :id="song.id" />
       <div class="title">
-        {{ song.trackName }}<small>{{ song.artistName }}</small>
+        {{ display(song.trackName)
+        }}<small>{{ display(song.artistName) }}</small>
       </div>
       <button
         v-if="song.id"
@@ -289,13 +289,16 @@ function toggleEditing() {
           :class="{ green: favorite }"
         />
       </button>
-      <ThemePicker />
+
       <button
         class="icon"
-        aria-label="Lyrics settings"
+        aria-label="Song timing"
         @click="settings?.showModal()"
       >
-        <SlidersHorizontal />
+        <Timer />
+      </button>
+      <button class="icon" aria-label="Settings" @click="$emit('settings')">
+        <Settings />
       </button>
     </div>
     <div class="mode">
@@ -305,11 +308,12 @@ function toggleEditing() {
           ? 'Tap at each line start'
           : custom
             ? 'Your timing'
-            : track.exact
-              ? 'Synced lyrics'
-              : 'Estimated timing'
+            : !track.exact
+              ? 'Estimated timing'
+              : ''
       }}
-      <span>·</span> {{ status || notice || 'Play music separately' }}
+      <span v-if="marking || custom || !track.exact">·</span>
+      {{ status || notice || 'Play music separately' }}
     </div>
     <div
       class="lyrics"
@@ -340,7 +344,7 @@ function toggleEditing() {
             }}</span>
           </span></template
         >
-        <template v-else>{{ line.text || '♪' }}</template>
+        <template v-else>{{ display(line.text) || '♪' }}</template>
       </button>
     </div>
     <div class="deck">
@@ -411,37 +415,20 @@ function toggleEditing() {
     <dialog ref="settings" @click.self="settings?.close()">
       <section>
         <div class="row">
-          <h2>Lyrics settings</h2>
+          <h2>Song timing</h2>
           <button class="icon" aria-label="Close" @click="settings?.close()">
             <X />
           </button>
         </div>
-        <label
-          >Pronunciation<select v-model="prefs.mode">
-            <option value="marks">Tone marks · nǚ</option>
-            <option value="plain">No tones · nü</option>
-            <option value="keyboard">Keyboard · nu</option>
-            <option value="numbers">Numbers · nü3</option>
-          </select></label
-        >
-        <label
-          >Characters<select v-model="prefs.script">
-            <option value="char">Original</option>
-            <option value="cn">Simplified</option>
-            <option value="tw">Traditional</option>
-          </select></label
-        >
-        <label
-          >Show<select v-model="prefs.layout">
-            <option value="both">Pinyin & Chinese</option>
-            <option value="py">Pinyin only</option>
-            <option value="han">Chinese only</option>
-          </select></label
-        >
-        <label
-          >Size · {{ prefs.size
-          }}<input type="range" min="18" max="44" v-model.number="prefs.size"
-        /></label>
+        <p>
+          {{
+            custom
+              ? 'Using your saved timing.'
+              : track.exact
+                ? 'Using timestamps from the recording.'
+                : 'Timing is estimated from the song duration.'
+          }}
+        </p>
         <label v-if="!track.exact && !marking"
           >Duration (seconds)<input
             type="number"

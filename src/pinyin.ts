@@ -1,6 +1,6 @@
 import { addDict, customPinyin, pinyin } from 'pinyin-pro'
-import { Converter } from 'opencc-js'
-const simplify = Converter({ from: 'tw', to: 'cn' })
+import { Converter } from 'opencc-js/cn2t'
+import { simplify } from './chinese'
 const traditional = Converter({ from: 'cn', to: 't' })
 type Dict = Record<string, [string, number]>
 function aligned(text: string, convert: (line: string) => string) {

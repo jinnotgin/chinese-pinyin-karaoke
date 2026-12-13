@@ -1,21 +1,19 @@
 <script setup lang="ts">
-import { ref, watch, onUnmounted, computed } from 'vue'
+import { ref, watchEffect, onUnmounted, computed } from 'vue'
 import {
-  Search,
+  Settings,
   Library,
-  ArrowRight,
   Heart,
   ChevronRight,
-  AudioLines,
-  X,
   House,
   CloudOff,
   Trash2,
   Disc3,
 } from '@lucide/vue'
-import ThemePicker from './components/ThemePicker.vue'
+import SettingsPage from './components/SettingsPage.vue'
 import Cover from './components/Cover.vue'
-import Record from './components/Record.vue'
+import SongSearch from './components/SongSearch.vue'
+import { display } from './preferences'
 import Install from './components/Install.vue'
 import Player from './components/Player.vue'
 import {
@@ -32,13 +30,12 @@ import {
 } from './catalog'
 const song = ref<Song>(),
   query = ref(''),
-  results = ref<Song[]>([]),
   busy = ref(false),
   error = ref(''),
   notice = ref('')
+const settingsOpen = ref(false)
 const library = ref(false),
-  favoritesOnly = ref(false),
-  searched = ref('')
+  favoritesOnly = ref(false)
 const recent = ref(
   read<Song[]>(
     'recent',
@@ -62,9 +59,7 @@ const list = computed(() =>
     ? recent.value.filter(
         (s) => !favoritesOnly.value || favorites.value.includes(s.id),
       )
-    : searched.value
-      ? results.value
-      : picks,
+    : picks,
 )
 function favorite(id: number) {
   favorites.value = favorites.value.includes(id)
@@ -92,8 +87,18 @@ function back() {
     route()
   }
 }
-function search() {
-  if (query.value.trim()) go('?q=' + encodeURIComponent(query.value.trim()))
+function updateQuery(value: string) {
+  query.value = value
+  if (location.search)
+    history.replaceState(history.state, '', location.pathname)
+}
+function openSuggestion(id: number) {
+  history.replaceState(
+    history.state,
+    '',
+    location.pathname + '?q=' + encodeURIComponent(query.value.trim()),
+  )
+  go('?song=' + id)
 }
 async function route() {
   controller?.abort()
@@ -108,13 +113,15 @@ async function route() {
       location.pathname + (p.size ? '?' + p : ''),
     )
   }
+  settingsOpen.value = p.has('settings')
+  window.scrollTo(0, 0)
+  if (settingsOpen.value) return
+  if (song.value && p.get('song') === String(song.value.id)) return
   library.value = p.has('library')
-  query.value = searched.value = p.get('q') || ''
+  query.value = p.get('q') || ''
   error.value = notice.value = ''
   song.value = undefined
   busy.value = true
-  results.value = []
-  window.scrollTo(0, 0)
   try {
     if (p.has('song')) {
       const id = Number(p.get('song'))
@@ -141,25 +148,6 @@ async function route() {
         ]
         save('recent', recent.value)
       }
-    } else if (searched.value) {
-      const q = searched.value.toLowerCase()
-      const local = [...recent.value, ...picks].filter(
-        (s, i, a) =>
-          a.findIndex((t) => t.id === s.id) === i &&
-          (s.trackName + ' ' + s.artistName).toLowerCase().includes(q),
-      )
-      const data: Song[] = await api(
-        'search?q=' + encodeURIComponent(q),
-        signal,
-      ).catch(() => {
-        if (local.length) return local
-        throw Error()
-      })
-      for (const s of local) if (!data.some((t) => t.id === s.id)) data.push(s)
-      if (!signal.aborted)
-        results.value = data
-          .filter((s) => !s.instrumental)
-          .sort((a, b) => Number(!!b.syncedLyrics) - Number(!!a.syncedLyrics))
     }
   } catch {
     if (!signal.aborted)
@@ -169,13 +157,14 @@ async function route() {
     if (!signal.aborted) busy.value = false
   }
 }
-watch(
-  song,
-  (s) =>
-    (document.title = s
-      ? s.trackName + ' · Pinyin K'
-      : 'Pinyin K · Mandarin karaoke'),
-)
+watchEffect(() => {
+  document.title =
+    (settingsOpen.value
+      ? 'Settings'
+      : song.value
+        ? display(song.value.trackName)
+        : 'Mandarin karaoke') + ' · Pinyin K'
+})
 for (const event of ['online', 'offline'])
   window.addEventListener(event, connectivity)
 window.addEventListener('popstate', route)
@@ -188,7 +177,11 @@ onUnmounted(() => {
 route()
 </script>
 <template>
+  <SettingsPage v-if="settingsOpen" @back="back" />
   <Player
+    v-show="!settingsOpen"
+    :hidden-page="settingsOpen"
+    @settings="go('?settings')"
     v-if="song"
     :key="song.id"
     :song="song"
@@ -197,7 +190,7 @@ route()
     @back="back"
     @favorite="favorite(song.id)"
   />
-  <div v-else class="shell">
+  <div v-else-if="!settingsOpen" class="shell">
     <header class="row">
       <button class="brand" @click="go('')">
         <svg class="brand-mark" viewBox="0 0 128 128" aria-hidden="true">
@@ -211,46 +204,27 @@ route()
           /></svg
         >Pinyin K
       </button>
-      <button @click="go(library ? '' : '?library')" class="nav">
+      <button @click="go(library ? '' : '?library')" class="header-action">
         <House v-if="library" /><Library v-else />{{
           library ? 'Home' : 'Library'
         }}</button
-      ><ThemePicker /><Install />
+      ><button class="header-action" @click="go('?settings')">
+        <Settings />Settings</button
+      ><Install />
     </header>
     <main>
       <p v-if="!online" class="row">
         <CloudOff /> Offline · Open a saved song in Library
       </p>
-      <template v-if="!library">
-        <section v-if="!searched && !error" class="hero">
-          <Record />
-          <div class="eyebrow"><AudioLines /> MANDARIN KARAOKE</div>
-          <h1>Sing along<br />with <em>pinyin.</em></h1>
-          <button class="primary" @click="go('?song=0')">
-            Try a practice song <ArrowRight />
-          </button>
-        </section>
-        <form class="row" @submit.prevent="search">
-          <Search /><input
-            aria-label="Song or artist"
-            placeholder="Search by song or artist"
-            v-model="query"
-            required
-            type="search"
-          />
-          <button
-            v-if="searched"
-            type="button"
-            aria-label="Clear search"
-            @click="go('')"
-            class="icon"
-          >
-            <X />
-          </button>
-          <button class="primary" aria-label="Search"><ArrowRight /></button>
-        </form>
-      </template>
-      <h1 v-else>Library</h1>
+      <SongSearch
+        v-if="!library && !busy && !error"
+        :model-value="query"
+        @update:model-value="updateQuery"
+        :recent="recent"
+        :online="online"
+        @select="openSuggestion"
+      />
+      <h1 v-if="library">Library</h1>
       <div v-if="library" class="tabs">
         <button
           :class="{ chosen: !favoritesOnly }"
@@ -271,28 +245,21 @@ route()
       </div>
       <template v-else>
         <div v-if="!library" class="row heading">
-          <h2>{{ searched ? 'Search results' : 'Karaoke picks' }}</h2>
-          <span v-if="!searched" class="tag"><AudioLines /> Synced lyrics</span>
+          <h2>Karaoke picks</h2>
         </div>
-        <p v-if="!list.length">
+        <p v-if="library && !list.length">
           {{
-            library
-              ? favoritesOnly
-                ? 'Tap the heart on a song to save it here.'
-                : 'Songs you open will appear here for offline use.'
-              : 'No matches. Try the Chinese title or artist name.'
+            favoritesOnly
+              ? 'Tap the heart on a song to save it here.'
+              : 'Songs you open will appear here for offline use.'
           }}
         </p>
         <div class="track row" v-for="s in list" :key="s.id">
           <button class="entry" @click="go('?song=' + s.id)">
             <Cover :id="s.id" /><span class="title"
-              >{{ s.trackName }}<small>{{ s.artistName }}</small></span
+              >{{ display(s.trackName)
+              }}<small>{{ display(s.artistName) }}</small></span
             >
-            <AudioLines
-              v-if="(searched || library) && (s.syncedLyrics || s.hasTiming)"
-              class="green"
-              aria-label="Synced"
-            />
             <small>{{ time(s.duration) }}</small><ChevronRight
               v-if="!library"
             />

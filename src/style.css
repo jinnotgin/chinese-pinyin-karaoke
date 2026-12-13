@@ -63,9 +63,7 @@ svg {
 }
 .row,
 .entry,
-footer,
-.tag,
-.eyebrow {
+footer {
   display: flex;
   align-items: center;
   gap: 12px;
@@ -106,37 +104,17 @@ header {
 .chosen:hover {
   color: #000;
 }
-.nav {
-  margin-right: 16px;
+.header-action {
   font-size: 14px;
+  height: 44px;
+  border-radius: 14px;
+  background: var(--surface);
+  border: 1px solid #ffffff16;
+  padding: 0 15px;
+  gap: 8px;
 }
-.hero {
-  position: relative;
-  overflow: hidden;
-  border-radius: 28px;
-  padding: 40px 5%;
-  background:
-    radial-gradient(
-      ellipse at 98% 110%,
-      color-mix(in srgb, var(--backdrop), white 40%),
-      transparent 48%
-    ),
-    linear-gradient(
-      110deg,
-      var(--backdrop) 34%,
-      color-mix(in srgb, var(--backdrop) 65%, white) 115%
-    );
-  isolation: isolate;
-}
-.eyebrow,
-.tag {
-  font-size: 12px;
-  font-weight: 750;
-  gap: 7px;
+.header-action svg {
   color: var(--accent);
-}
-.eyebrow {
-  letter-spacing: 2px;
 }
 h1 {
   font-size: clamp(38px, 6vw, 64px);
@@ -145,21 +123,9 @@ h1 {
   font-weight: 800;
   margin: 15px 0 26px;
 }
-em,
 .green {
   color: var(--accent);
   font-style: normal;
-}
-form {
-  background: var(--surface);
-  border: 1px solid #393741;
-  border-radius: 19px;
-  padding: 9px 10px 9px 22px;
-  margin: 22px 0 36px;
-  color: var(--dim);
-}
-form:focus-within {
-  border-color: var(--accent);
 }
 input {
   flex: 1;
@@ -169,11 +135,6 @@ input {
 }
 input::placeholder {
   color: var(--dim);
-}
-form .primary {
-  width: 46px;
-  padding: 0;
-  border-radius: 13px;
 }
 h2 {
   font-size: 22px;
@@ -265,54 +226,29 @@ li {
   width: 100%;
 }
 @media (max-width: 680px) {
-  header {
-    height: 78px;
-  }
-  .wide {
-    display: none;
+  header.row {
+    height: 86px;
+    gap: 7px;
   }
   .brand {
     font-size: 21px;
+    gap: 7px;
   }
   .brand-mark {
     height: 34px;
     width: 34px;
   }
-  .nav {
-    margin: 0;
-    font-size: 13px;
-  }
-  header .soft {
-    width: 44px;
+  .header-action {
+    flex-direction: column;
+    gap: 4px;
+    height: 56px;
+    width: clamp(56px, 16vw, 72px);
+    font-size: 11px;
     padding: 0;
-  }
-  .hero {
-    padding: 26px 20px;
-    border-radius: 22px;
-  }
-  .hero .record {
-    width: 56%;
-    right: -12%;
-    top: 48%;
-    z-index: -1;
-  }
-  .hero .primary {
-    font-size: 12px;
-    padding: 0 14px;
-  }
-  .eyebrow {
-    font-size: 10px;
-    letter-spacing: 1.3px;
+    font-weight: 650;
   }
   h1 {
-    font-size: clamp(32px, 9.6vw, 48px);
-  }
-  form {
-    margin: 16px 0 28px;
-    padding: 7px 8px 7px 15px;
-  }
-  form.row {
-    gap: 8px;
+    font-size: 34px;
   }
   h2 {
     font-size: 20px;
@@ -321,32 +257,25 @@ li {
     gap: 11px;
   }
   .title {
-    font-size: 16px;
-  }
-  .tag {
-    font-size: 11px;
+    font-size: 17px;
   }
   dialog section {
     padding: 16px;
   }
 }
-
-@media (max-width: 440px) {
+@media (max-width: 365px) {
   header.row {
     gap: 4px;
   }
-  .nav {
+  .brand {
+    font-size: 18px;
     gap: 5px;
   }
-  .brand {
-    font-size: 19px;
-    gap: 6px;
+  .brand-mark {
+    height: 29px;
+    width: 29px;
   }
-}
-@media (max-width: 350px) {
-  .nav {
-    font-size: 0;
-    gap: 0;
-    width: 44px;
+  .header-action {
+    width: 53px;
   }
 }

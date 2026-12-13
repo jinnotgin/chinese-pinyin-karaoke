@@ -1,38 +1,23 @@
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
-import { Palette, Check, X } from '@lucide/vue'
-import { themes, contrast, luminance, usable, type Theme } from '../themes'
-import { read, save } from '../catalog'
-
+import { ref, computed, watch } from 'vue'
+import { ArrowLeft, Check } from '@lucide/vue'
+import { themes, contrast, luminance, usable } from '../themes'
+import { prefs, theme, display } from '../preferences'
+import { save } from '../catalog'
+import { pronunciation } from '../lyrics'
+defineEmits(['back'])
+const draft = ref({ ...theme.value })
+const valid = computed(() => usable(draft.value))
+watch(draft, (t) => {
+  if (valid.value) {
+    theme.value = t
+    save('theme', t)
+  }
+})
 const groups = [
   { label: 'High contrast', options: themes.slice(0, 3) },
   { label: 'Soft tones', options: themes.slice(3) },
 ]
-const dialog = ref<HTMLDialogElement>()
-const saved = read<Theme>('theme', themes[0])
-const chosen = ref(usable(saved) ? saved : themes[0])
-const draft = ref({ ...chosen.value })
-const valid = computed(() => usable(draft.value))
-function apply(t: Theme) {
-  const root = document.documentElement
-  root.style.setProperty('--backdrop', t.backdrop)
-  root.style.setProperty('--accent', t.accent)
-  document
-    .querySelector('meta[name="theme-color"]')
-    ?.setAttribute('content', getComputedStyle(root).backgroundColor)
-}
-onMounted(() => apply(chosen.value))
-function open() {
-  draft.value = { ...chosen.value }
-  dialog.value?.showModal()
-}
-function confirm() {
-  if (!valid.value) return
-  chosen.value = { ...draft.value }
-  save('theme', chosen.value)
-  apply(chosen.value)
-  dialog.value?.close()
-}
 function update(key: 'backdrop' | 'accent', e: Event) {
   draft.value = {
     ...draft.value,
@@ -42,26 +27,62 @@ function update(key: 'backdrop' | 'accent', e: Event) {
 }
 </script>
 <template>
-  <button class="icon palette" aria-label="Change colours" @click="open">
-    <Palette />
-  </button>
-  <dialog ref="dialog" aria-label="Colours" @click.self="dialog?.close()">
-    <section>
-      <div class="row">
-        <h2>Colours</h2>
-        <button class="icon" aria-label="Close" @click="dialog?.close()">
-          <X />
-        </button>
-      </div>
-      <div
-        class="sample"
-        :style="{ background: draft.backdrop, color: draft.accent }"
+  <main class="settings shell">
+    <header class="row">
+      <button class="icon" aria-label="Go back" @click="$emit('back')">
+        <ArrowLeft />
+      </button>
+      <h1>Settings</h1>
+    </header>
+    <div
+      class="sample"
+      :style="{
+        background: draft.backdrop,
+        color: draft.accent,
+        fontSize: prefs.size + 'px',
+      }"
+    >
+      <span v-for="(py, i) in ['wǒ', 'hái', 'zài', 'děng', 'nǐ']" :key="py"
+        ><b v-if="prefs.layout !== 'han'">{{ pronunciation(py, prefs.mode) }}</b
+        ><span v-if="prefs.layout !== 'py'">{{
+          display('我還在等你')[i]
+        }}</span></span
       >
-        <span v-for="(py, i) in ['wǒ', 'hái', 'zài', 'děng', 'nǐ']" :key="py"
-          ><b>{{ py }}</b
-          ><span lang="zh"> {{ '我还在等你'[i] }}</span></span
+    </div>
+    <section>
+      <h2>Lyrics</h2>
+      <label
+        >Pronunciation<select v-model="prefs.mode">
+          <option value="marks">Tone marks · nǚ</option>
+          <option value="plain">No tones · nü</option>
+          <option value="keyboard">Keyboard · nu</option>
+          <option value="numbers">Numbers · nü3</option>
+        </select></label
+      >
+      <label
+        >Characters<select
+          v-model="prefs.script"
+          @change="save('scriptChosen', true)"
         >
-      </div>
+          <option value="char">Original</option>
+          <option value="cn">Simplified</option>
+          <option value="tw">Traditional</option>
+        </select></label
+      >
+      <label
+        >Show<select v-model="prefs.layout">
+          <option value="both">Pinyin & Chinese</option>
+          <option value="py">Pinyin only</option>
+          <option value="han">Chinese only</option>
+        </select></label
+      >
+      <label
+        >Text size · {{ prefs.size
+        }}<input type="range" min="18" max="44" v-model.number="prefs.size"
+      /></label>
+    </section>
+    <section>
+      <h2>Colours</h2>
       <div class="choices">
         <div
           v-for="group in groups"
@@ -105,32 +126,65 @@ function update(key: 'backdrop' | 'accent', e: Event) {
               : 'Choose a brighter highlight for at least 7:1 contrast.'
         }}
       </p>
-      <button class="primary full" :disabled="!valid" @click="confirm">
-        Apply colours
-      </button>
     </section>
-  </dialog>
+  </main>
 </template>
 <style scoped>
-.palette {
-  color: var(--accent);
+.settings {
+  max-width: 560px;
+}
+header {
+  height: 76px;
+  gap: 6px;
+  margin-left: -10px;
+}
+h1 {
+  font-size: 26px;
+  margin: 0;
+}
+h2 {
+  margin: 22px 0 12px;
+  font-size: 18px;
+}
+section > label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 8px 0;
+  font-size: 14px;
+  border-bottom: 1px solid var(--line);
+}
+select {
+  background: var(--control);
+  padding: 11px 12px;
+  min-height: 44px;
+  border-radius: 12px;
+  max-width: 62%;
+  width: 190px;
+}
+input[type='range'] {
+  max-width: min(190px, 55%);
+  height: 40px;
+  accent-color: var(--accent);
 }
 .sample {
   display: flex;
   justify-content: center;
-  gap: 9px;
+  flex-wrap: wrap;
+  gap: 0 0.3em;
   border-radius: 16px;
   padding: 20px 0;
-  margin: 12px 0 20px;
+  margin: 0 0 20px;
 }
 .sample > span {
   display: grid;
   text-align: center;
   gap: 4px;
-  font-size: 28px;
+  font-size: inherit;
 }
 .sample b {
-  font-size: 19px;
+  font-size: 0.68em;
   font-weight: 600;
 }
 .choices,

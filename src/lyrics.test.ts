@@ -74,3 +74,9 @@ it('round trips custom timing across a minute boundary', async () => {
   ]
   expect(parseLrc(lrcFile(lines))).toEqual(lines)
 })
+
+it('simplifies Taiwanese lyric pronouns while preserving original characters', () => {
+  const [line] = convert(['妳與牠'])
+  expect(line.map((t) => t.cn).join('')).toBe('你与它')
+  expect(line.map((t) => t.char).join('')).toBe('妳與牠')
+})

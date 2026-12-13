@@ -11,9 +11,11 @@ Use Node 24 and npm. Run `npm ci`, then `npm run dev`. The service worker runs i
 
 ## Singing
 
-- Try the original practice song or search for an artist or title. Existing links with `?song=ID` and `?q=QUERY` still work.
+Open Settings from Home or the player to change colours, character script, pinyin and text size. Simplified Chinese is the default for titles, artist names and lyrics. Valid changes save automatically.
+
+- Type an artist or title and choose an inline suggestion. Use the arrow keys and Enter to select with a keyboard. The original practice song remains available at `?song=0`. Existing links with `?song=ID` and `?q=QUERY` still work.
 - Tap a line to start following from there, drag the timeline, or adjust by half a second. Scrolling manually suspends automatic scrolling until you tap Follow lyrics.
-- For untimed lyrics, edit duration in seconds under Lyrics settings. Estimated timing uses line length. For precise timing, choose Tap to time, start the clock with the music, then mark each line as it begins. The final mark saves the timing on this device. Export LRC saves a local copy.
+- For untimed lyrics, edit duration in seconds under Song timing. Estimated timing uses line length. For precise timing, open Song timing and choose Tap to time, start the clock with the music, then mark each line as it begins. The final mark saves the timing on this device. Export LRC saves a local copy.
 - The pencil enables per-character corrections. Enter a syllable with tone marks for conversion to other display modes. Standard 女 is nǚ. Keyboard mode removes diacritics, giving nu.
 - Opened lyrics are cached in IndexedDB. Preferences, favourites, corrections, positions and timings use local storage. Removing a library entry clears its local data. Data is browser-specific and may be evicted. Previously opened songs from the old app need to be opened online once.
 - Use Install app for native installation when offered or browser-specific directions. Allow the first online load to finish before going offline.

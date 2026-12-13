@@ -19,40 +19,82 @@ try {
   const song = {
     id: 777,
     trackName: 'Test track',
-    artistName: 'Test singer',
+    artistName: '測試歌手',
     duration: 45,
-    syncedLyrics: '[00:00.00]女孩\n[00:00.60]音乐\n[00:09.00]我把钱还给你',
+    syncedLyrics: '[00:00.00]女孩\n[00:00.60]音樂\n[00:09.00]我把钱还给你',
   }
   await page.route('https://lrclib.net/api/**', (route) =>
     route.fulfill({
       json: route.request().url().includes('search?') ? [song] : song,
     }),
   )
+  await page.addInitScript(
+    () =>
+      !localStorage.getItem('display') &&
+      localStorage.setItem(
+        'display',
+        JSON.stringify({
+          script: 'char',
+          mode: 'marks',
+          size: 28,
+          layout: 'both',
+        }),
+      ),
+  )
   await page.goto('http://127.0.0.1:4183/')
   await page.evaluate(async () => {
     await navigator.serviceWorker.ready
   })
-  await page.getByRole('searchbox').fill('Test track')
-  await page.getByRole('searchbox').press('Enter')
-  await page.getByText('Test track').click()
+  await page.getByText('最长的电影', { exact: false }).waitFor()
+  await page.getByRole('button', { name: 'Settings' }).click()
+  await page.getByRole('heading', { name: 'Settings' }).waitFor()
+  assert.equal(new URL(page.url()).search, '?settings')
+  const script = page.getByRole('combobox', { name: 'Characters' })
+  assert.equal(await script.inputValue(), 'cn')
+  await script.selectOption('tw')
+  await page.getByRole('button', { name: 'Go back' }).click()
+  await page.getByText('最長的電影', { exact: false }).waitFor()
+  await page.getByRole('button', { name: 'Settings' }).click()
+  await script.selectOption('cn')
+  await page.getByRole('button', { name: 'Go back' }).click()
+  const input = page.getByRole('combobox', { name: 'Song or artist' })
+  await input.focus()
+  await input.dispatchEvent('compositionstart')
+  await input.evaluate((el) => {
+    el.value = 'zu'
+    el.dispatchEvent(
+      new InputEvent('input', { bubbles: true, isComposing: true }),
+    )
+  })
+  await page.waitForTimeout(360)
+  assert.equal(await input.getAttribute('aria-expanded'), 'false')
+  await input.evaluate((el) => {
+    el.value = '最长'
+    el.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }))
+  })
+  await page.getByRole('option', { name: /最长的电影/ }).waitFor()
+  await input.press('Escape')
+  await input.fill('Test track')
+  await page.getByRole('option', { name: /测试歌手/ }).waitFor()
+  assert.equal(new URL(page.url()).search, '')
+  await input.press('ArrowDown')
+  await input.press('Enter')
   await page.getByText('nǚ', { exact: true }).waitFor()
   await page.getByLabel('Favourite').click()
   await page.getByLabel('Start sync').click()
   await page.locator('.active').getByText('乐').waitFor()
   await page.getByLabel('Pause sync').click()
-  await page.getByLabel('Lyrics settings').click()
+  await page.getByRole('button', { name: 'Settings' }).click()
   await page
     .getByRole('combobox', { name: 'Pronunciation' })
     .selectOption('keyboard')
-  await page.getByText('Done', { exact: true }).click()
-  await page.getByLabel('Change colours').click()
   await page.getByText('Cobalt & lemon').click()
-  const apply = page.getByText('Apply colours')
   const highlight = page.getByLabel('Highlight')
   await highlight.fill('#142e79')
-  assert.equal(await apply.isDisabled(), true)
+  await page.getByText(/Choose a brighter/).waitFor()
   await highlight.fill('#ffff66')
-  await apply.click()
+  await page.getByRole('button', { name: 'Go back' }).click()
+  await page.locator('.active').getByText('乐').waitFor()
   await context.setOffline(true)
   await page.reload()
   await page.getByText('nu', { exact: true }).waitFor()
