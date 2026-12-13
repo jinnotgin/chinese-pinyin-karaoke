@@ -581,7 +581,7 @@ function toggleEditing() {
   background:
     radial-gradient(ellipse at 50% 28%, var(--backdrop) 0, transparent 78%),
     var(--canvas);
-  padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
+  padding: env(safe-area-inset-top) 0 0;
 }
 .head,
 .deck {
@@ -761,7 +761,10 @@ function toggleEditing() {
 }
 .deck {
   text-align: center;
-  padding: 8px 24px 28px;
+  padding: 8px 24px max(28px, env(safe-area-inset-bottom));
+}
+.deck .tools {
+  margin-bottom: 8px;
 }
 input[type='range'] {
   width: 100%;
@@ -821,7 +824,7 @@ label input[type='range'] {
     gap: 6px;
   }
   .deck {
-    padding: 6px 20px 15px;
+    padding: 6px 20px max(10px, env(safe-area-inset-bottom));
   }
   .transport {
     margin-top: 5px;
@@ -838,7 +841,7 @@ label input[type='range'] {
     display: flex;
     align-items: center;
     gap: 12px;
-    padding: 3px 12px;
+    padding: 3px 12px max(3px, env(safe-area-inset-bottom));
   }
   .deck .tools:not(.marking),
   .mode:not(.warning),
@@ -848,6 +851,7 @@ label input[type='range'] {
   .deck .tools {
     gap: 2px;
     flex-wrap: nowrap;
+    margin-bottom: 0;
   }
   .deck:has(.tools .primary) input {
     display: none;
