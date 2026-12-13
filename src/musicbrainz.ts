@@ -1,5 +1,5 @@
 import { openDB } from 'idb'
-import type { Artist, Discovery } from './search'
+import type { Discovery } from './search'
 import { simplify } from './chinese'
 import seeds from '../catalog/artists.json'
 import { read, type Song } from './catalog'
@@ -92,59 +92,6 @@ type Credit = {
   name: string
   artist: { id: string; name: string; aliases?: { name: string }[] }
 }
-export async function findArtists(
-  q: string,
-  signal: AbortSignal,
-): Promise<Artist[]> {
-  const data = await request(
-    'artist?limit=8&query=' + encodeURIComponent(quote(q)),
-    signal,
-  )
-  return data.artists
-    .filter((a: Artist) => !seeds.some(([id]) => id === a.id))
-    .map(
-      (
-        a: Credit['artist'] & { country?: string; disambiguation?: string },
-      ) => ({
-        id: a.id,
-        name: a.name,
-        aliases: [...new Set((a.aliases ?? []).map((x) => x.name))],
-        detail: [a.country, a.disambiguation].filter(Boolean).join(' · '),
-      }),
-    )
-}
-export async function moreTitles(
-  artist: Artist,
-  previous: Discovery | undefined,
-  signal: AbortSignal,
-) {
-  const offset = previous?.offset ?? 0
-  const data = await request(
-    'recording?limit=100&artist=' +
-      encodeURIComponent(artist.id) +
-      '&offset=' +
-      offset,
-    signal,
-  )
-  const titles = new Map(Object.entries(previous?.titles ?? {}))
-  for (const r of data.recordings) {
-    const title = r.title.trim()
-    if (!title || r.video || title.length > 100) continue
-    const lengths = titles.get(title) ?? []
-    const length = Math.round(r.length / 1000)
-    titles.set(title, length > 0 ? [...new Set([...lengths, length])] : lengths)
-  }
-  const result: Discovery = {
-    ...artist,
-    titles: Object.fromEntries(titles),
-    offset: offset + data.recordings.length,
-    total: data['recording-count'],
-  }
-  if (!data.recordings.length) result.total = offset
-  await (await storage)?.put('artists', result, artist.id).catch(() => {})
-  return result
-}
-
 const groups: Record<number, string> = {
   10662462: '877e9870-1b55-3153-8875-139cfe468679',
   17787: 'ac2b0f62-9139-351c-8639-c5bac2a31a30',
@@ -188,14 +135,19 @@ function albumKey({ artistName, albumName }: Song) {
   return JSON.stringify([normalize(artistName), normalize(albumName)])
 }
 
-export async function coverGroup(song: Song, signal: AbortSignal) {
+export async function coverGroup(
+  song: Song,
+  signal: AbortSignal,
+  allowFetch: boolean,
+) {
   if (groups[song.id]) return groups[song.id]
   const { artistName, albumName } = song
   const key = albumKey(song)
   if (!key || !albumName) return null
   const db = await storage
   const cached = await db?.get('albums', key).catch(() => undefined)
-  if (!navigator.onLine || cached?.expires > Date.now()) return cached?.group
+  if (!allowFetch || !navigator.onLine || cached?.expires > Date.now())
+    return cached?.group
   // Check again inside the queue so simultaneous instances share the result.
   if (albums.has(key)) return albums.get(key)
   const query =
@@ -361,7 +313,8 @@ async function loadCover(group: string) {
   return thumbnail
 }
 
-export function coverImage(group: string) {
+export function coverImage(group: string, allowFetch: boolean) {
+  if (!allowFetch) return cachedCover(group)
   let pending = downloads.get(group)
   if (!pending) {
     pending = loadCover(group).finally(() => downloads.delete(group))

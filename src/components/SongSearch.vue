@@ -9,11 +9,10 @@ import {
   toRaw,
 } from 'vue'
 import { Search, X } from '@lucide/vue'
-import { type Discovery, type Suggestion, type Title } from '../search'
+import { type Suggestion, type Title } from '../search'
 import { read, picks, time, type Song } from '../catalog'
 import { display } from '../preferences'
-import { discoveries, findArtists, moreTitles } from '../musicbrainz'
-import DiscoverArtist from './DiscoverArtist.vue'
+import { discoveries } from '../musicbrainz'
 import Cover from './Cover.vue'
 
 const props = defineProps<{ recent: Song[]; online: boolean }>()
@@ -29,29 +28,21 @@ onUnmounted(() => document.removeEventListener('pointerdown', dismiss))
 const open = ref(!!query.value.trim())
 const visible = computed(() => open.value && !!query.value.trim())
 const selected = ref(-1)
-const remote = shallowRef<Suggestion[]>([])
-const cachedArtists = shallowRef<Discovery[]>([])
-const extra = shallowRef<Title[]>([])
-const ready = discoveries().then((rows) => (cachedArtists.value = rows))
-async function addArtist(artist: Discovery) {
-  await ready
-  cachedArtists.value = [
-    artist,
-    ...cachedArtists.value.filter((a) => a.id !== artist.id),
-  ]
-}
-watch(cachedArtists, async (rows) => {
-  if (rows.length)
-    extra.value = rows.flatMap((await import('../search')).discoveredTitles)
+const results = shallowRef<Suggestion[]>([])
+const extra = discoveries().then(async (artists) => {
+  if (!artists.length) return []
+  const { discoveredTitles } = await import('../search')
+  return artists.flatMap(discoveredTitles)
 })
 const limit = ref(12)
 const panel = ref<HTMLElement>()
-const versions = shallowRef<Title>()
-const direct = ref(false)
-const discovering = ref(false)
-const catalogResults = ref(false)
+const versions = shallowRef<{ title: Title; songs: Song[] }>()
 const choices = read<Record<string, number>>('catalogChoices', {})
-let previous: Suggestion[] = []
+const loading = ref(false)
+const searching = ref(false)
+const failed = ref(false)
+const candidates = computed(() => versions.value?.songs ?? results.value)
+const suggestions = computed(() => candidates.value.slice(0, limit.value))
 let resolving: AbortController | undefined
 async function choose(item: Suggestion) {
   resolving?.abort()
@@ -59,7 +50,7 @@ async function choose(item: Suggestion) {
     emit(
       'select',
       versions.value
-        ? { ...item, catalogKey: versions.value.key }
+        ? { ...item, catalogKey: versions.value.title.key }
         : toRaw(item),
     )
     return
@@ -78,11 +69,9 @@ async function choose(item: Suggestion) {
       emit('select', { ...results[0], catalogKey: item.key })
       return
     }
-    previous = remote.value
-    catalogResults.value = false
-    versions.value = item
+    versions.value = { title: item, songs: results }
+    limit.value = 12
     if (panel.value) panel.value.scrollTop = 0
-    remote.value = results
     selected.value = -1
   } catch {
     if (!signal.aborted) failed.value = true
@@ -91,157 +80,87 @@ async function choose(item: Suggestion) {
   }
 }
 onUnmounted(() => resolving?.abort())
-function backToResults() {
-  if (versions.value) {
-    remote.value = previous
-    catalogResults.value = true
-  }
-  reset()
-}
-function searchDirect() {
-  reset()
-  direct.value = true
-}
-function reset() {
-  resolving?.abort()
-  versions.value = undefined
-  direct.value = false
-  discovering.value = false
-}
-watch(query, reset)
-watch(() => props.online, reset)
-watch(visible, (show) => {
-  if (!show) reset()
-})
-const loading = ref(false)
-const failed = ref(false)
-
-const suggestions = computed(() => {
-  const candidates = remote.value
-  const seen = new Set<number>()
-  return candidates
-    .filter((s) => {
-      if (s.id === null) return true
-      if (s.instrumental || seen.has(s.id)) return false
-      seen.add(s.id)
-      return true
-    })
-    .slice(0, limit.value)
-})
 watch(
-  [
-    () => query.value.trim(),
-    visible,
-    () => props.online,
-    direct,
-    discovering,
-    extra,
-  ],
-  ([q, show, online, raw], _, cleanup) => {
+  [() => query.value.trim(), visible, () => props.online],
+  async ([q, show, online], _, cleanup) => {
     resolving?.abort()
+    versions.value = undefined
     limit.value = 12
     if (panel.value) panel.value.scrollTop = 0
     selected.value = -1
-    remote.value = []
-    catalogResults.value = false
-    failed.value = false
-    loading.value = show && online && !discovering.value
-    if (!show || discovering.value) return
+    results.value = []
+    failed.value = loading.value = false
+    searching.value = show
+    if (!show) return
     const controller = new AbortController()
     const { signal } = controller
-    const timer = setTimeout(
-      async () => {
-        try {
-          const { compact, lookupCatalog, matchesSaved, sameSong } =
-            await import('../search')
-          if (signal.aborted) return
-          if (!raw) {
-            const rows = lookupCatalog(q, extra.value)
-            const local = [...props.recent, ...(online ? picks : [])].filter(
-              (s) => matchesSaved(q, s),
-            )
-            const found: Suggestion[] = []
-            for (const row of rows) {
-              const remembered =
-                props.recent.find(
-                  (s) => s.id === (choices[row.key] ?? row.known?.id),
-                ) ??
-                props.recent.find(
-                  (s) => s.catalogKey === row.key || sameSong(row, s),
-                )
-              if (remembered) found.push({ ...remembered, catalogKey: row.key })
-              else if (online)
-                found.push(
-                  row.known ? { ...row.known, catalogKey: row.key } : row,
-                )
-            }
-            remote.value = [
-              ...found,
-              ...local.filter(
-                (s) =>
-                  !rows.some(
-                    (row) => sameSong(row, s) || s.catalogKey === row.key,
-                  ),
-              ),
-            ]
-            if (remote.value.length) {
-              catalogResults.value = true
-              return
-            }
-          }
-          if (!online) return
-          const { searchLyrics, alternate } = await import('../versions')
-          let matches = (await searchLyrics(q, signal)).filter(
-            (s) => !s.instrumental,
-          )
-          if (!matches.length && !signal.aborted && /\p{Script=Han}/u.test(q)) {
-            const other = await alternate(q)
-            if (other !== q)
-              matches = (await searchLyrics(other, signal)).filter(
-                (s) => !s.instrumental,
-              )
-          }
-          // Only import an unambiguous artist when song search has no results.
-          if (!raw && !matches.length && !signal.aborted && q.length >= 2) {
-            const artists = await findArtists(q, signal).catch(() => [])
-            const exact = artists.filter((a) =>
-              [a.name, ...a.aliases].some((n) => compact(n) === compact(q)),
-            )
-            if (
-              exact.length === 1 &&
-              !cachedArtists.value.some((a) => a.id === exact[0].id)
-            ) {
-              const artist = await moreTitles(
-                exact[0],
-                undefined,
-                signal,
-              ).catch(() => undefined)
-              if (artist && !signal.aborted) await addArtist(artist)
-            }
-          }
-          if (!signal.aborted)
-            remote.value = [
-              ...remote.value,
-              ...matches.sort(
-                (a, b) => Number(!!b.syncedLyrics) - Number(!!a.syncedLyrics),
-              ),
-            ]
-        } catch {
-          if (!signal.aborted) failed.value = true
-        } finally {
-          if (!signal.aborted) loading.value = false
-        }
-      },
-      raw ? 0 : 220,
-    )
+    let timer: ReturnType<typeof setTimeout> | undefined
     cleanup(() => {
       clearTimeout(timer)
       controller.abort()
     })
+    try {
+      const [{ lookupCatalog, matchesSaved, sameSong, mergeResults }, artists] =
+        await Promise.all([import('../search'), extra])
+      if (signal.aborted) return
+      const rows = lookupCatalog(q, artists)
+      const local: Suggestion[] = []
+      for (const row of rows) {
+        const saved =
+          props.recent.find(
+            (s) => s.id === (choices[row.key] ?? row.known?.id),
+          ) ??
+          props.recent.find((s) => s.catalogKey === row.key || sameSong(row, s))
+        const song = saved ?? (online && row.known)
+        if (song) local.push({ ...song, catalogKey: row.key })
+        else if (online) local.push(row)
+      }
+      const other = [...props.recent, ...(online ? picks : [])].filter(
+        (s) =>
+          matchesSaved(q, s) &&
+          !rows.some((row) => sameSong(row, s) || s.catalogKey === row.key),
+      )
+      results.value = mergeResults(local, other)
+      if (!online) return
+      // Only debounce the network request. Local songs stay selectable throughout.
+      timer = setTimeout(async () => {
+        try {
+          const { searchLyrics, alternate } = await import('../versions')
+          signal.throwIfAborted()
+          const search = async (term: string) =>
+            (await searchLyrics(term, signal)).filter((s) => !s.instrumental)
+          let matches = await search(q)
+          if (!matches.length && /\p{Script=Han}/u.test(q)) {
+            const other = await alternate(q)
+            if (other !== q) matches = await search(other)
+          }
+          if (!signal.aborted)
+            results.value = mergeResults(
+              results.value,
+              matches.sort(
+                (a, b) => Number(!!b.syncedLyrics) - Number(!!a.syncedLyrics),
+              ),
+            )
+        } catch {
+          if (!signal.aborted && !results.value.length) failed.value = true
+        } finally {
+          if (!signal.aborted) searching.value = false
+        }
+      }, 300)
+    } catch {
+      if (!signal.aborted) failed.value = true
+    } finally {
+      if (!timer && !signal.aborted) searching.value = false
+    }
   },
   { immediate: true },
 )
 
+function backToResults() {
+  versions.value = undefined
+  selected.value = -1
+  if (panel.value) panel.value.scrollTop = 0
+}
 function keys(e: KeyboardEvent) {
   if (e.isComposing || e.keyCode === 229) return
   if (e.key === 'Escape') {
@@ -330,20 +249,13 @@ function clear() {
     </div>
     <div v-show="visible" class="matches" ref="panel">
       <button
-        v-if="versions || direct || discovering"
+        v-if="versions"
         class="more"
         @mousedown.prevent
         @click="backToResults"
       >
-        ← Back to suggestions
+        ← Back to results
       </button>
-      <DiscoverArtist
-        v-if="visible && online && discovering"
-        :key="query"
-        :query="query.trim()"
-        :cached="cachedArtists"
-        @added="addArtist"
-      />
       <div id="suggestions" role="listbox" aria-label="Song suggestions">
         <div
           v-for="(s, i) in suggestions"
@@ -355,18 +267,10 @@ function clear() {
           @mousedown.prevent
           @click="choose(s)"
         >
-          <Cover
-            :id="s.id ?? i + 1"
-            :song="s.id === null || i >= 3 ? undefined : s"
-          />
+          <Cover :id="s.id ?? i + 1" :song="s.id === null ? undefined : s" />
           <span class="title"
             >{{ display(s.trackName)
-            }}<small
-              >{{ display(s.artistName)
-              }}{{
-                s.id !== null && s.albumName ? ' · ' + s.albumName : ''
-              }}</small
-            ></span
+            }}<small>{{ display(s.artistName) }}</small></span
           >
           <small>{{
             s.id === null
@@ -380,44 +284,23 @@ function clear() {
         </div>
       </div>
       <button
-        v-if="suggestions.length === limit && remote.length > limit"
+        v-if="candidates.length > limit"
         class="more"
         @mousedown.prevent
         @click="limit += 12"
       >
         Show more songs
       </button>
-      <button
-        v-if="online && (catalogResults || versions) && !loading"
-        class="more"
-        @mousedown.prevent
-        @click="searchDirect"
-      >
-        More results
-      </button>
-      <button
-        v-if="
-          online && !discovering && !versions && !loading && !catalogResults
-        "
-        class="more"
-        @mousedown.prevent
-        @click="discovering = true"
-      >
-        Find more artists
-      </button>
-      <p
-        role="status"
-        v-if="!discovering && (loading || failed || !suggestions.length)"
-      >
+      <p role="status" v-if="loading || failed || !suggestions.length">
         {{
-          loading
+          loading || (!versions && searching)
             ? 'Searching…'
             : failed
               ? 'Couldn’t load lyrics. Check your connection and try again.'
               : !online
                 ? 'No saved songs match.'
                 : versions
-                  ? 'No lyrics found for ' + versions.trackName + '.'
+                  ? 'No lyrics found for ' + versions.title.trackName + '.'
                   : 'No matches. Try another title or artist.'
         }}
       </p>

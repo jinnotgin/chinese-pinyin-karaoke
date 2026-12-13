@@ -2,7 +2,11 @@
 import { picks, type Song } from '../catalog'
 import { onMounted, onUnmounted, ref, watch } from 'vue'
 import { coverGroup, coverImage } from '../musicbrainz'
-const { id, song } = defineProps<{ id: number; song?: Song }>()
+const {
+  id,
+  song,
+  allowFetch = false,
+} = defineProps<{ id: number; song?: Song; allowFetch?: boolean }>()
 const element = ref<HTMLElement>()
 const visible = ref(false)
 const online = ref(navigator.onLine)
@@ -29,13 +33,18 @@ watch([() => song, visible, online], ([item, show, connected], _, cleanup) => {
   src.value = ''
   if (!show || !item?.id) return
   const controller = new AbortController()
-  const timer = setTimeout(async () => {
-    const group = await coverGroup(item, controller.signal).catch(() => null)
-    if (!group || controller.signal.aborted) return
-    const image = await coverImage(group).catch(() => null)
-    if (!image || controller.signal.aborted) return
-    src.value = typeof image === 'string' ? image : URL.createObjectURL(image)
-  }, connected ? 450 : 0)
+  const timer = setTimeout(
+    async () => {
+      const group = await coverGroup(item, controller.signal, allowFetch).catch(
+        () => null,
+      )
+      if (!group || controller.signal.aborted) return
+      const image = await coverImage(group, allowFetch).catch(() => null)
+      if (!image || controller.signal.aborted) return
+      src.value = typeof image === 'string' ? image : URL.createObjectURL(image)
+    },
+    connected && allowFetch ? 450 : 0,
+  )
   cleanup(() => {
     if (src.value.startsWith('blob:')) URL.revokeObjectURL(src.value)
     clearTimeout(timer)

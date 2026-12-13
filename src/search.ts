@@ -280,3 +280,21 @@ export function matchesSaved(query: string, s: Song) {
     compact(s.trackName + s.artistName).includes(q)
   )
 }
+
+// Keep local choices first. Different artists and recording lengths remain selectable.
+export function mergeResults(local: Suggestion[], more: Song[]) {
+  const ids = new Set<number>()
+  const recordings = new Set<string>()
+  return [...local, ...more].filter((song) => {
+    if (song.id === null) return true
+    const key = JSON.stringify([
+      compact(song.artistName),
+      compact(song.trackName),
+      song.duration,
+    ])
+    if (ids.has(song.id) || recordings.has(key)) return false
+    ids.add(song.id)
+    recordings.add(key)
+    return true
+  })
+}

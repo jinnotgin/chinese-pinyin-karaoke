@@ -491,9 +491,15 @@ route()
             >
           </span>
           <span>
-            Song data from
+            Catalogue and album data from
             <a href="https://musicbrainz.org/" target="_blank" rel="noopener"
               >MusicBrainz</a
+            >
+          </span>
+          <span>
+            Artwork from
+            <a href="https://coverartarchive.org/" target="_blank" rel="noopener"
+              >Cover Art Archive</a
             >
           </span>
         </p>

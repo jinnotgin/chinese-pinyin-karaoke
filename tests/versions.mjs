@@ -37,8 +37,8 @@ try {
     syncedLyrics: '[00:01.00]测试',
     duration: 277,
   }
-  let unavailable = true,
-    requests = 0,
+  let downloads = 0,
+    unavailable = true,
     mb = 0
   await page.route('https://musicbrainz.org/**', (r) => {
     mb++
@@ -46,7 +46,7 @@ try {
   })
   await page.route('https://coverartarchive.org/**', (r) => r.abort())
   await page.route('https://lrclib.net/**', async (r) => {
-    requests++
+    if (r.request().url().includes('/get/')) downloads++
     if (unavailable) return r.fulfill({ status: 503 })
     if (folder) {
       const res = await fetch(r.request().url())
@@ -66,7 +66,7 @@ try {
   await page.getByRole('combobox').fill('Feng jay chou')
   await option.filter({ hasText: '枫' }).waitFor()
   assert.equal(await page.getByRole('option').count(), 1)
-  assert.equal(requests, 0)
+  assert.equal(downloads, 0)
   await capture('search')
   await option.click()
   await button('Try again').waitFor()
@@ -85,13 +85,13 @@ try {
   await ready()
   const changed = page.url()
   assert.notEqual(changed, url + '?song=15862879')
-  const before = requests
+  const before = downloads
   unavailable = true
   await page.goBack()
   await option.click()
   await ready()
   assert.equal(page.url(), changed)
-  assert.equal(requests, before)
+  assert.equal(downloads, before)
   await button('Song timing').click()
   await button('Change version').click()
   await page.getByText(/Couldn’t load other versions/).waitFor()
@@ -102,11 +102,6 @@ try {
     .click()
   await ready()
   unavailable = false
-  await page.goto(url + '?q=Faye%20Wong')
-  await page.getByText('More results').click()
-  await page.getByText('Find more artists').click()
-  await page.getByText(/Artist search unavailable/).waitFor()
-  await capture('artist-down')
   if (!folder) {
     // A missing bundled ID can be replaced only with the same artist and song.
     await page.route('https://lrclib.net/api/get/**', (r) =>
