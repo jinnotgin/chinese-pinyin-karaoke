@@ -95,6 +95,10 @@ try {
     'https://jinn.me',
   )
   assert.match(await footer.locator('.version').innerText(), /^[0-9a-f]{7}$/)
+  assert.equal(
+    await footer.locator('.version').getAttribute('href'),
+    'https://github.com/jinnotgin/chinese-pinyin-karaoke',
+  )
   await page.getByRole('button', { name: 'Settings' }).click()
   await script.selectOption('cn')
   await page.getByRole('button', { name: 'Go back' }).click()

@@ -205,10 +205,18 @@ footer a {
   text-decoration-color: var(--accent);
   text-underline-offset: 4px;
 }
-footer .version {
+footer a.version {
+  color: inherit;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 12px;
+  font-weight: 400;
+  text-decoration: none;
   opacity: 0.7;
+}
+footer a.version:hover,
+footer a.version:focus-visible {
+  opacity: 1;
+  text-decoration: underline;
 }
 dialog {
   background: color-mix(in srgb, var(--backdrop) 35%, #17171c);

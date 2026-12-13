@@ -369,12 +369,17 @@ route()
             <a href="https://jinn.me" target="_blank" rel="noopener">Jin</a>
             · © {{ year }}</span
           >
-          <span
+          <a
             v-if="commit"
             class="version"
-            :aria-label="'Version ' + commit.slice(0, 7)"
+            href="https://github.com/jinnotgin/chinese-pinyin-karaoke"
+            target="_blank"
+            rel="noopener"
+            :aria-label="
+              'View project on GitHub (version ' + commit.slice(0, 7) + ')'
+            "
             :title="'Version ' + commit"
-            >{{ commit.slice(0, 7) }}</span
+            >{{ commit.slice(0, 7) }}</a
           >
         </p>
       </footer>
