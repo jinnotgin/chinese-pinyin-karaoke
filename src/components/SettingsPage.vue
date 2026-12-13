@@ -79,10 +79,20 @@ function update(key: 'backdrop' | 'accent', e: Event) {
           <option value="han">Chinese only</option>
         </select></label
       >
-      <label v-if="prefs.layout === 'both'">
-        Chinese on top
-        <input type="checkbox" role="switch" v-model="prefs.chineseFirst" />
-      </label>
+      <div v-if="prefs.layout === 'both'" class="location">
+        <span id="pinyin-location">Pinyin location</span>
+        <div role="radiogroup" aria-labelledby="pinyin-location">
+          <label v-for="position in ['Top', 'Bottom']" :key="position">
+            <input
+              v-model="prefs.chineseFirst"
+              type="radio"
+              name="pinyin-location"
+              :value="position === 'Bottom'"
+            />
+            <span>{{ position }}</span>
+          </label>
+        </div>
+      </div>
       <label
         >Text size · {{ prefs.size
         }}<input type="range" min="18" max="44" v-model.number="prefs.size"
@@ -153,7 +163,8 @@ h2 {
   margin: 22px 0 12px;
   font-size: 18px;
 }
-section > label {
+section > label,
+.location {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -193,35 +204,41 @@ input[type='range'] {
 .sample.chinese-first b {
   order: 1;
 }
-input[role='switch'] {
-  appearance: none;
-  flex: none;
-  width: 46px;
-  height: 26px;
+.location [role='radiogroup'] {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  width: 190px;
+  max-width: 62%;
+  background: var(--control);
+  border-radius: 12px;
   padding: 3px;
-  margin: 6px 0;
-  border-radius: 20px;
-  background: #686477;
+}
+.location label {
+  position: relative;
+}
+.location input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
   cursor: pointer;
 }
-input[role='switch']::before {
-  content: '';
-  display: block;
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  background: white;
+.location label span {
+  display: grid;
+  place-items: center;
+  min-height: 38px;
+  border-radius: 9px;
+  font-weight: 700;
 }
-input[role='switch']:checked {
+.location input:checked + span {
   background: var(--accent);
+  color: #16171a;
 }
-input[role='switch']:checked::before {
-  transform: translateX(20px);
-  background: #16131f;
-}
-input[role='switch']:focus-visible {
+.location input:focus-visible + span {
   outline: 2px solid white;
-  outline-offset: 3px;
+  outline-offset: 2px;
 }
 .sample b {
   font-size: 0.68em;

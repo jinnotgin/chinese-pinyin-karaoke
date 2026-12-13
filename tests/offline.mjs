@@ -88,13 +88,21 @@ try {
   await page
     .getByRole('combobox', { name: 'Pronunciation' })
     .selectOption('keyboard')
-  const order = page.getByRole('switch', { name: 'Chinese on top' })
-  assert.equal(await order.isChecked(), false)
-  await order.click()
+  const location = page.getByRole('radiogroup', { name: 'Pinyin location' })
+  const top = location.getByRole('radio', { name: 'Top' })
+  const bottom = location.getByRole('radio', { name: 'Bottom' })
+  assert.ok(await top.isChecked())
+  await bottom.check()
   const pinyinBelow = (el) =>
     el.getBoundingClientRect().top >
     el.nextElementSibling.getBoundingClientRect().top
   assert.ok(await page.locator('.sample b').first().evaluate(pinyinBelow))
+  await top.check()
+  assert.equal(
+    await page.locator('.sample b').first().evaluate(pinyinBelow),
+    false,
+  )
+  await bottom.check()
   await page.getByText('Cobalt & lemon').click()
   const highlight = page.getByLabel('Highlight')
   await highlight.fill('#142e79')
