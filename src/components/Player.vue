@@ -105,7 +105,7 @@ const position = ref(0),
 const index = computed(() =>
   marking.value
     ? marks.value.length
-    : current(track.value.lines, position.value),
+    : current(track.value.lines, position.value, prefs.value.lyricLead),
 )
 const phrases = ref<ReturnType<typeof lyricPhrases>[]>([]),
   loading = ref(true),

@@ -97,6 +97,16 @@ function update(key: 'backdrop' | 'accent', e: Event) {
           </label>
         </div>
       </div>
+      <label>
+        Show lyrics early
+        <select v-model="prefs.lyricLead">
+          <option :value="0">Off</option>
+          <option :value="0.3">0.3s</option>
+          <option :value="0.5">0.5s (default)</option>
+          <option :value="0.8">0.8s</option>
+          <option :value="1">1.0s</option>
+        </select>
+      </label>
       <label
         >Text size · {{ prefs.size
         }}<input type="range" min="18" max="44" v-model.number="prefs.size"

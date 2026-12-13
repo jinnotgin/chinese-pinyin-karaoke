@@ -7,6 +7,7 @@ const defaults = {
   mode: 'marks',
   script: 'cn' as 'char' | 'tw' | 'cn',
   size: 28,
+  lyricLead: 0.5,
   layout: 'both',
   chineseFirst: false,
   musicTipDismissed: false,

@@ -43,6 +43,25 @@ it('orders repeated tags, respects offset, blank breaks and boundaries', () => {
     -1, 0, 0, 1, 2,
   ])
 })
+it('cues the first and following lyrics without changing timestamps', () => {
+  const lines = parseLrc('[00:16]A\n[00:20]B')
+  expect(current(lines, 15.49, 0.5)).toBe(-1)
+  expect(current(lines, 15.5, 0.5)).toBe(0)
+  expect(current(lines, 19.5, 0)).toBe(0)
+  expect(current(lines, 19.5, 0.5)).toBe(1)
+  expect(current(lines, 20, 1)).toBe(1)
+  expect(lines.map((line) => line.at)).toEqual([16, 20])
+})
+it('limits early cues on fast lines and respects breaks and shared timestamps', () => {
+  const lines = parseLrc('[00:00]A\n[00:00.4]B\n[00:02]\n[00:05]C\n[00:05]D')
+  expect(current(lines, 0, 1)).toBe(0)
+  expect(current(lines, 0.19, 1)).toBe(0)
+  expect(current(lines, 0.2, 1)).toBe(1)
+  expect(current(lines, 1.9, 1)).toBe(1)
+  expect(current(lines, 2, 1)).toBe(2)
+  expect(current(lines, 4.2, 0.8)).toBe(4)
+  expect(current([], 0, 0.5)).toBe(-1)
+})
 it('weights untimed lines by length', () =>
   expect(estimate('你好\n\n你好吗呀', 60)[1].at).toBe(20))
 it('round trips custom timing across a minute boundary', async () => {

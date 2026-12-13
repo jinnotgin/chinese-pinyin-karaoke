@@ -66,10 +66,20 @@ export function timeline(song: Song, length?: number) {
     lines: exact ? synced : estimate(song.plainLyrics || '', duration),
   }
 }
-export function current(lines: Line[], seconds: number) {
+export function current(lines: Line[], seconds: number, lead = 0) {
   let i = 0
   while (i < lines.length && lines[i].at <= seconds) i++
-  return i - 1
+  const previous = i - 1
+  if (!lead || i === lines.length || seconds + lead < lines[i].at)
+    return previous
+
+  // Keep at least half of the current line before cueing the next one.
+  if (previous >= 0 && seconds < (lines[previous].at + lines[i].at) / 2)
+    return previous
+
+  // Match the last line at a shared timestamp. Never cue a blank break early.
+  while (lines[i + 1]?.at === lines[i].at) i++
+  return lines[i].text ? i : previous
 }
 export function pronunciation(py: string, mode: string) {
   if (mode === 'marks') return py
