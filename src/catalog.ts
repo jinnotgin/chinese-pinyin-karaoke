@@ -12,25 +12,25 @@ export interface Song {
 }
 export const picks: Song[] = [
   {
+    id: 38710735,
+    trackName: '屋頂',
+    artistName: '周杰倫、溫嵐',
+    duration: 319,
+  },
+  { id: 6126400, trackName: '童話', artistName: '光良', duration: 245 },
+  { id: 7900194, trackName: '後來', artistName: '劉若英', duration: 341 },
+  {
     id: 27370310,
     trackName: '最長的電影',
-    artistName: 'Jay Chou',
+    artistName: '周杰倫',
     duration: 235,
   },
-  { id: 14430448, trackName: '一眼萬年', artistName: 'JJ Lin', duration: 256 },
   {
-    id: 42060258,
-    trackName: '回忆的沙漏',
-    artistName: 'G.E.M.',
-    duration: 233,
+    id: 5320225,
+    trackName: '月亮代表我的心',
+    artistName: '鄧麗君',
+    duration: 211,
   },
-  {
-    id: 10352659,
-    trackName: '遇見你',
-    artistName: 'Teresa Teng',
-    duration: 232,
-  },
-  { id: 7912648, trackName: '東風破', artistName: 'Jay Chou', duration: 315 },
 ]
 export const demo: Song = {
   id: 0,

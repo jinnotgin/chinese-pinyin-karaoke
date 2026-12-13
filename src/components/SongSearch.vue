@@ -237,8 +237,12 @@ input::-webkit-search-cancel-button {
   padding: 10px 16px;
   border-bottom: 1px solid #ffffff10;
 }
-.entry[aria-selected='true'],
-.entry:hover {
+@media (hover: hover) and (pointer: fine) {
+  .entry:hover {
+    background: var(--control);
+  }
+}
+.entry[aria-selected='true'] {
   background: var(--control);
   color: var(--accent);
 }

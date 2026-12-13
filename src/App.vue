@@ -3,6 +3,7 @@ import { ref, watchEffect, onUnmounted, computed } from 'vue'
 import {
   Settings,
   Heart,
+  ArrowLeft,
   ChevronRight,
   House,
   CloudOff,
@@ -64,15 +65,11 @@ const sections = computed(() => {
   if (page.value === 'recent')
     return [{ title: pageTitle.value, songs: recent.value, saved: true }]
 
-  const preview = recent.value.slice(0, 3)
-  const lists = []
-  if (preview.length)
-    lists.push({ title: 'Recent', songs: preview, saved: true })
-  if (online.value) {
-    const songs = picks.filter((pick) => !preview.some((s) => s.id === pick.id))
-    lists.push({ title: 'Karaoke picks', songs, saved: false })
-  }
-  return lists
+  if (recent.value.length)
+    return [{ title: 'Recent', songs: recent.value.slice(0, 3), saved: true }]
+  return online.value
+    ? [{ title: 'Karaoke picks', songs: picks, saved: false }]
+    : []
 })
 function favorite(id: number) {
   favorites.value = favorites.value.includes(id)
@@ -303,7 +300,17 @@ route()
               See all <ChevronRight />
             </button>
           </div>
-          <h1 v-else>{{ section.title }}</h1>
+          <div v-else class="row page-heading">
+            <button
+              v-if="page === 'recent'"
+              class="icon"
+              aria-label="Back to Home"
+              @click="back"
+            >
+              <ArrowLeft />
+            </button>
+            <h1>{{ section.title }}</h1>
+          </div>
           <p v-if="!section.songs.length">
             {{
               page === 'favorites'

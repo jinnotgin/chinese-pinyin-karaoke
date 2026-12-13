@@ -11,6 +11,7 @@ try {
   })
   const context = await browser.newContext({
     viewport: { width: 375, height: 812 },
+    hasTouch: true,
   })
   const page = await context.newPage()
   page.setDefaultTimeout(10000)
@@ -67,7 +68,9 @@ try {
   await page.locator('.lyrics.skeleton').waitFor()
   await page.locator('.head .placeholder').waitFor()
   await page.getByRole('button', { name: 'Go back' }).click()
-  await page.getByText('最长的电影', { exact: false }).waitFor()
+  const picks = page.getByRole('region', { name: 'Karaoke picks' })
+  await picks.getByText('屋顶').waitFor()
+  assert.equal(await picks.locator('.entry').count(), 5)
   assert.equal(
     await page.evaluate(() => localStorage.getItem('resume:888')),
     null,
@@ -159,7 +162,13 @@ try {
   const initialHeight = await lyricsHeight()
   await syncTip.click()
   assert.ok((await lyricsHeight()) > initialHeight)
-  await page.getByLabel('Favourite').click()
+  const heart = page.getByLabel('Favourite', { exact: true })
+  const color = () => heart.evaluate((el) => getComputedStyle(el).color)
+  const unselected = await color()
+  await heart.tap()
+  await heart.tap()
+  assert.equal(await color(), unselected)
+  await heart.tap()
   await page.getByLabel('Start sync').click()
   await page.locator('.active').getByText('乐').waitFor()
   await page.getByLabel('Pause sync').click()
@@ -263,13 +272,17 @@ try {
     }))
     localStorage.setItem('recent', JSON.stringify([song, ...older]))
   })
+  await context.setOffline(false)
   await page.goto('http://127.0.0.1:4183/')
   await recent.getByText('Test track').waitFor()
+  assert.equal(await picks.count(), 0)
   assert.equal(await recent.locator('.entry').count(), 3)
   await recent.getByRole('button', { name: 'See all' }).click()
   await recent.getByText('Older 3').waitFor()
   assert.equal(await recent.locator('.entry').count(), 4)
-  await page.getByRole('button', { name: 'Home' }).click()
+  await page.getByRole('button', { name: 'Back to Home' }).click()
+  await recent.getByRole('button', { name: 'See all' }).waitFor()
+  assert.equal(new URL(page.url()).search, '')
   await page.getByRole('button', { name: 'Favourites', exact: true }).click()
   await page.getByText('Test track').waitFor()
   assert.equal(await page.locator('.entry').count(), 1)
