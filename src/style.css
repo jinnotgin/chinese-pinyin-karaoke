@@ -132,6 +132,16 @@ h2 {
 .heading {
   margin-bottom: 8px;
 }
+main > section + section {
+  margin-top: 28px;
+}
+.see-all {
+  font-size: 14px;
+  gap: 3px;
+}
+.see-all svg {
+  width: 16px;
+}
 .track {
   border-bottom: 1px solid var(--line);
   gap: 2px;

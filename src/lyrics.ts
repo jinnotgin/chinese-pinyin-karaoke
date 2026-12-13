@@ -1,6 +1,29 @@
 import type { Song } from './catalog'
 export type Line = { at: number; text: string }
 export type Token = { char: string; cn: string; tw: string; py: string }
+// Keep source indices stable for saved pronunciation edits.
+export function lyricPhrases(tokens: Token[]) {
+  type Part = Token & { index: number }
+  const phrases: Part[][] = []
+  let phrase: Part[] = []
+  for (const [index, token] of tokens.entries()) {
+    if (/\s/u.test(token.char)) {
+      phrase = []
+      continue
+    }
+    if (!phrase.length) phrases.push(phrase)
+    const previous = phrase.at(-1)
+    if (previous && !previous.py && !token.py) {
+      previous.char += token.char
+      previous.cn += token.cn
+      previous.tw += token.tw
+    } else {
+      phrase.push({ ...token, index })
+    }
+  }
+  return phrases
+}
+
 export function parseLrc(lrc: string) {
   const offset = Number(lrc.match(/\[offset:([+-]?\d+)\]/i)?.[1] ?? 0) / 1000
   const lines: Line[] = []

@@ -17,7 +17,7 @@ Open Settings from Home or the player to change colours, character script, pinyi
 - Tap a line to start following from there, drag the timeline, or adjust by half a second. Scrolling manually suspends automatic scrolling until you tap Follow lyrics.
 - For untimed lyrics, edit duration in seconds under Song timing. Estimated timing uses line length. For precise timing, open Song timing and choose Tap to time, start the clock with the music, then mark each line as it begins. The final mark saves the timing on this device. Export LRC saves a local copy.
 - The pencil enables per-character corrections. Enter a syllable with tone marks for conversion to other display modes. Standard 女 is nǚ. Keyboard mode removes diacritics, giving nu.
-- Opened lyrics are cached in IndexedDB. Preferences, favourites, corrections, positions and timings use local storage. Removing a library entry clears its local data. Data is browser-specific and may be evicted. Previously opened songs from the old app need to be opened online once.
+- Opened lyrics are cached in IndexedDB. Preferences, favourites, corrections, positions and timings use local storage. Home shows the three most recently opened songs. Choose **See all** to manage the full history. Removing a song from Recent clears its local data. Removing it from Favourites keeps the offline copy and edits. Data is browser-specific and may be evicted. Previously opened songs from the old app need to be opened online once.
 - Use Install app for native installation when offered or browser-specific directions. Allow the first online load to finish before going offline.
 
 ## Local processing

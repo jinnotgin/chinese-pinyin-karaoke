@@ -21,13 +21,15 @@ import { prefs, display } from '../preferences'
 import Cover from './Cover.vue'
 import { read, save, time, type Song } from '../catalog'
 import {
+  lyricPhrases,
   timeline,
   current,
   lrcFile,
   pronunciation,
   type Token,
 } from '../lyrics'
-const { song, favorite, notice, hiddenPage } = defineProps<{
+const { song, favorite, notice, hiddenPage, fetching } = defineProps<{
+  fetching: boolean
   song: Song
   favorite: boolean
   notice: string
@@ -97,9 +99,7 @@ function download() {
   a.click()
   setTimeout(() => URL.revokeObjectURL(a.href), 1000)
 }
-const position = ref(
-    Math.min(track.value.duration, read('resume:' + song.id, 0)),
-  ),
+const position = ref(0),
   running = ref(false),
   detached = ref(false)
 const index = computed(() =>
@@ -107,10 +107,26 @@ const index = computed(() =>
     ? marks.value.length
     : current(track.value.lines, position.value),
 )
-const tokens = ref<Token[][]>([]),
+const phrases = ref<ReturnType<typeof lyricPhrases>[]>([]),
   loading = ref(true),
   warning = ref(''),
   status = ref('')
+const timingLabel = computed(() => {
+  if (fetching) return ''
+  if (marking.value) return 'Tap at each line start'
+  if (custom.value) return 'Your timing'
+  return track.value.exact ? '' : 'Estimated timing'
+})
+const message = computed(() =>
+  fetching
+    ? 'Loading lyrics…'
+    : loading.value
+      ? 'Loading pinyin…'
+      : warning.value || status.value || notice,
+)
+const showMusicTip = computed(
+  () => !message.value && !prefs.value.musicTipDismissed,
+)
 const changes = ref(read<Record<string, string>>('corrections:' + song.id, {}))
 const editing = ref(false),
   word = ref(''),
@@ -162,6 +178,8 @@ function sync(t: number) {
     status.value = 'Outside song duration'
     return
   }
+  status.value = ''
+  prefs.value.syncTipDismissed = true
   seek(t)
   if (!running.value) toggle()
 }
@@ -219,7 +237,7 @@ function correct(reset = false) {
   edit.value?.close()
 }
 function remember() {
-  if (marking.value) return
+  if (fetching || marking.value) return
   save(
     'resume:' + song.id,
     position.value >= track.value.duration ? 0 : position.value,
@@ -238,7 +256,7 @@ function finishProcessing(result?: { tokens: Token[][]; expanded: boolean }) {
   if (!loading.value) return
   stopProcessing()
   if (result) {
-    tokens.value = result.tokens
+    phrases.value = result.tokens.map(lyricPhrases)
     if (!result.expanded) warning.value = 'Basic dictionary only'
   } else {
     warning.value = 'Pinyin unavailable · Showing plain lyrics'
@@ -246,7 +264,8 @@ function finishProcessing(result?: { tokens: Token[][]; expanded: boolean }) {
   loading.value = false
   nextTick(reflow)
 }
-onMounted(() => {
+function prepareLyrics() {
+  position.value = Math.min(track.value.duration, read('resume:' + song.id, 0))
   const fallback = () => finishProcessing()
   try {
     worker = new Worker(new URL('../pinyin.worker.ts', import.meta.url), {
@@ -259,6 +278,15 @@ onMounted(() => {
   } catch {
     fallback()
   }
+}
+watch(
+  () => fetching,
+  (pending) => {
+    if (!pending) prepareLyrics()
+  },
+  { immediate: true },
+)
+onMounted(() => {
   window.addEventListener('pagehide', remember)
   window.addEventListener('resize', reflow)
   document.addEventListener('visibilitychange', wake)
@@ -292,13 +320,21 @@ function toggleEditing() {
         <ArrowLeft />
       </button>
       <Cover :id="song.id" />
-      <div class="title">
+      <div
+        v-if="!song.trackName && fetching"
+        class="title placeholder"
+        aria-hidden="true"
+      >
+        <span></span><span></span>
+      </div>
+      <div v-else class="title">
         {{ display(song.trackName)
         }}<small>{{ display(song.artistName) }}</small>
       </div>
       <button
         v-if="song.id"
         class="icon"
+        :disabled="fetching"
         aria-label="Favourite"
         :aria-pressed="favorite"
         @click="$emit('favorite')"
@@ -311,33 +347,42 @@ function toggleEditing() {
 
       <button
         class="icon"
+        :disabled="fetching"
         aria-label="Song timing"
         @click="settings?.showModal()"
       >
         <Timer />
       </button>
-      <button class="icon" aria-label="Settings" @click="$emit('settings')">
+      <button
+        class="icon"
+        :disabled="fetching"
+        aria-label="Settings"
+        @click="$emit('settings')"
+      >
         <Settings />
       </button>
     </div>
-    <div class="mode" :class="{ warning }" role="status">
+    <div
+      v-if="timingLabel || message || showMusicTip"
+      class="mode"
+      :class="{ warning }"
+      role="status"
+    >
       <TriangleAlert v-if="warning" />
       <AudioLines v-else />
-      {{
-        marking
-          ? 'Tap at each line start'
-          : custom
-            ? 'Your timing'
-            : !track.exact
-              ? 'Estimated timing'
-              : ''
-      }}
-      <span v-if="marking || custom || !track.exact">·</span>
-      {{
-        loading
-          ? 'Loading pinyin…'
-          : warning || status || notice || 'Play music separately'
-      }}
+      {{ timingLabel }}
+      <span v-if="timingLabel && (message || showMusicTip)">·</span>
+      {{ message }}
+      <span v-if="showMusicTip" class="tip">
+        Play music separately
+        <button
+          class="icon dismiss"
+          aria-label="Dismiss music tip"
+          @click="prefs.musicTipDismissed = true"
+        >
+          <X />
+        </button>
+      </span>
     </div>
     <div
       v-if="loading"
@@ -358,6 +403,7 @@ function toggleEditing() {
       v-else
       class="lyrics"
       :class="{
+        'pinyin-only': prefs.layout === 'py',
         'chinese-first': prefs.chineseFirst && prefs.layout === 'both',
       }"
       ref="scroll"
@@ -372,25 +418,32 @@ function toggleEditing() {
         :class="{ active: i === index, past: i < index }"
         @click="!editing && !marking && sync(line.at)"
       >
-        <template v-if="tokens[i] && line.text">
+        <template v-if="phrases[i] && line.text">
           <span
-            v-for="(t, j) in tokens[i]"
-            :key="j"
-            :class="{ editable: editing && t.py }"
-            @click="select(i, j, t)"
+            v-for="phrase in phrases[i]"
+            :key="phrase[0].index"
+            class="phrase"
           >
-            <b v-if="t.py && prefs.layout !== 'han'">{{
-              pronunciation(changes[i + '-' + j] || t.py, prefs.mode)
-            }}</b>
-            <span v-if="!t.py || prefs.layout !== 'py'">{{
-              t[prefs.script]
-            }}</span>
-          </span></template
-        >
+            <span
+              v-for="t in phrase"
+              :key="t.index"
+              class="part"
+              :class="{ editable: editing && t.py }"
+              @click="select(i, t.index, t)"
+            >
+              <b v-if="t.py && prefs.layout !== 'han'">{{
+                pronunciation(changes[i + '-' + t.index] || t.py, prefs.mode)
+              }}</b>
+              <span v-if="!t.py || prefs.layout !== 'py'">{{
+                t[prefs.script]
+              }}</span>
+            </span>
+          </span>
+        </template>
         <template v-else>{{ display(line.text) || '♪' }}</template>
       </button>
     </div>
-    <div class="deck">
+    <div class="deck" :inert="fetching">
       <div class="tools marking" v-if="marking">
         <button class="soft" @click="cancelTiming">Cancel</button
         ><button class="primary" @click="stamp">
@@ -401,18 +454,26 @@ function toggleEditing() {
           }}
         </button>
       </div>
-      <div class="tools" v-else>
+      <div class="tools" v-else-if="!fetching">
         <button v-if="editing" class="soft" @click="editing = false">
           <Check /> Done editing
         </button>
         <button v-else-if="detached" class="soft" @click="follow">
           <LocateFixed /> Follow lyrics
         </button>
-        <small v-else>{{
-          index < 0
-            ? 'First line at ' + time(track.lines[0]?.at || 0)
-            : 'Tap any line to sync'
-        }}</small>
+        <small v-else-if="index < 0"
+          >First line at {{ time(track.lines[0]?.at || 0) }}</small
+        >
+        <small v-else-if="!prefs.syncTipDismissed" class="tip">
+          Tap any line to sync
+          <button
+            class="icon dismiss"
+            aria-label="Dismiss sync tip"
+            @click="prefs.syncTipDismissed = true"
+          >
+            <X />
+          </button>
+        </small>
         <small v-if="editing">Tap a character to change its pinyin</small>
       </div>
       <input
@@ -426,7 +487,9 @@ function toggleEditing() {
         @input="seek(($event.target as HTMLInputElement).valueAsNumber)"
       />
       <div class="times">
-        <span>{{ time(position) }}</span><span>{{ time(track.duration) }}</span>
+        <span>{{ fetching ? '–:––' : time(position) }}</span><span>{{
+          fetching && !song.duration ? '–:––' : time(track.duration)
+        }}</span>
       </div>
       <div class="transport">
         <button aria-label="Restart" @click="restart">
@@ -445,7 +508,7 @@ function toggleEditing() {
         </button>
         <button @click="seek(position + 0.5)"><Redo2 />+0.5s</button>
         <button
-          :disabled="marking || !tokens.length"
+          :disabled="marking || !phrases.length"
           aria-label="Edit pronunciation"
           :class="{ green: editing }"
           @click="toggleEditing"
@@ -528,6 +591,22 @@ function toggleEditing() {
 .head .art {
   width: 46px;
 }
+.placeholder span {
+  display: block;
+  height: 0.8em;
+  width: min(100%, 12em);
+  border-radius: 4px;
+  background: #c2bdd02b;
+}
+.placeholder span + span {
+  width: min(60%, 8em);
+  height: 0.6em;
+  margin-top: 8px;
+}
+.head button:disabled,
+.deck[inert] {
+  opacity: 0.45;
+}
 .mode {
   font-size: 12px;
   display: flex;
@@ -538,6 +617,20 @@ function toggleEditing() {
 .mode svg {
   color: var(--accent);
   width: 16px;
+}
+.tip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.dismiss {
+  width: 36px;
+  min-height: 36px;
+  color: inherit;
+}
+.dismiss svg {
+  width: 16px;
+  color: inherit;
 }
 .mode.warning,
 .mode.warning svg {
@@ -594,21 +687,40 @@ function toggleEditing() {
   display: block;
   height: 24%;
 }
-.lyrics button {
+/* Wrap at spaces first, then within phrases wider than the player. */
+.lyrics button,
+.phrase {
   display: flex;
-  width: 100%;
   flex-wrap: wrap;
+  justify-content: center;
+  align-items: flex-end;
+  row-gap: 8px;
+}
+.pinyin-only button,
+.pinyin-only .phrase {
   align-items: baseline;
+}
+.chinese-first button,
+.chinese-first .phrase {
+  align-items: flex-start;
+}
+.lyrics button {
+  width: 100%;
   padding: 17px 0;
   font-size: var(--size);
   font-weight: 400;
   font-synthesis: none;
-  gap: 8px 0;
+  column-gap: 0.32em;
   color: #c2bdd0;
   white-space: pre-wrap;
   transition: color 0.25s;
 }
-.lyrics button > span {
+.phrase {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.part {
+  line-height: 1.4;
   display: inline-flex;
   flex-direction: column;
   align-items: center;
@@ -704,7 +816,10 @@ label input[type='range'] {
     gap: 6px;
   }
   .deck {
-    padding: 6px 20px 20px;
+    padding: 6px 20px 15px;
+  }
+  .transport {
+    margin-top: 5px;
   }
   .lyrics button {
     padding: 14px 0;

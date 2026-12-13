@@ -21,7 +21,8 @@ try {
     trackName: 'Test track',
     artistName: '測試歌手',
     duration: 45,
-    syncedLyrics: '[00:00.00]女孩\n[00:00.60]音樂\n[00:09.00]我把钱还给你',
+    syncedLyrics:
+      '[00:00.00]女孩！ oh\n[00:00.60]音樂 yeah\n[00:05.00]曾经有那一刻 回头竟然认不得\n[00:07.00]的地方和那些 走过的 yeah\n[00:08.00]曾经有那一刻回头竟然认不得\n[00:09.00]我把钱还给你',
   }
   await page.route('https://lrclib.net/api/**', (route) =>
     route.fulfill({
@@ -41,11 +42,36 @@ try {
         }),
       ),
   )
-  await page.goto('http://127.0.0.1:4183/')
+  const launch = Promise.withResolvers()
+  await page.route(
+    '**/assets/index-*.js',
+    async (route) => {
+      await launch.promise
+      await route.continue()
+    },
+    { times: 1 },
+  )
+  const fetchLyrics = Promise.withResolvers()
+  await page.route('**/api/get/*', async (route) => {
+    await fetchLyrics.promise
+    await route.fallback()
+  })
+  await page.goto('http://127.0.0.1:4183/?song=888', { waitUntil: 'commit' })
+  const splash = page.getByRole('status', { name: 'Loading Pinyin K' })
+  await splash.waitFor()
+  launch.resolve()
+  await splash.waitFor({ state: 'detached' })
   await page.evaluate(async () => {
     await navigator.serviceWorker.ready
   })
+  await page.locator('.lyrics.skeleton').waitFor()
+  await page.locator('.head .placeholder').waitFor()
+  await page.getByRole('button', { name: 'Go back' }).click()
   await page.getByText('最长的电影', { exact: false }).waitFor()
+  assert.equal(
+    await page.evaluate(() => localStorage.getItem('resume:888')),
+    null,
+  )
   await page.getByRole('button', { name: 'Settings' }).click()
   await page.getByRole('heading', { name: 'Settings' }).waitFor()
   assert.equal(new URL(page.url()).search, '?settings')
@@ -79,12 +105,69 @@ try {
   assert.equal(new URL(page.url()).search, '')
   await input.press('ArrowDown')
   await input.press('Enter')
+  await page.getByText('Loading lyrics…').waitFor()
+  await page.locator('.head').getByText('Test track').waitFor()
+  await page.locator('.deck[inert]').waitFor()
+  const skeleton = await page.locator('.lyrics.skeleton').elementHandle()
+  fetchLyrics.resolve()
+  await page.locator('.deck:not([inert])').waitFor()
+  assert.equal(await page.locator('.shell').count(), 0)
+  assert.ok(
+    await skeleton.evaluate(
+      (el) => el.isConnected || !!document.querySelector('.lyrics button'),
+    ),
+  )
   await page.getByText('nǚ', { exact: true }).waitFor()
+  async function checkAlignment() {
+    const line = page.locator('.lyrics button').first()
+    const topOf = (text) =>
+      line
+        .getByText(text, { exact: true })
+        .evaluate((el) => el.getBoundingClientRect().top)
+    const han = await topOf('孩')
+    for (const text of ['！', 'oh']) {
+      assert.ok(Math.abs((await topOf(text)) - han) < 1, text)
+    }
+  }
+  await checkAlignment()
+  const spaced = page.locator('.lyrics button').nth(2)
+  const row = (char) =>
+    spaced.getByText(char, { exact: true }).evaluate((el) => el.offsetTop)
+  assert.ok((await row('回')) > (await row('刻')))
+  assert.equal(await row('回'), await row('得'))
+  const yeah = page
+    .locator('.lyrics button')
+    .nth(3)
+    .getByText('yeah', { exact: true })
+  assert.equal(
+    await yeah.evaluate((el) => {
+      const range = document.createRange()
+      range.selectNodeContents(el)
+      return range.getClientRects().length
+    }),
+    1,
+  )
+  const unspaced = page.locator('.lyrics button').nth(4)
+  assert.ok(await unspaced.evaluate((el) => el.scrollWidth <= el.clientWidth))
+  const first = await unspaced.getByText('曾').boundingBox()
+  const last = await unspaced.getByText('得').boundingBox()
+  assert.ok(last.y > first.y)
+  const musicTip = page.getByRole('button', { name: 'Dismiss music tip' })
+  const syncTip = page.getByRole('button', { name: 'Dismiss sync tip' })
+  const lyricsHeight = () =>
+    page.locator('.lyrics').evaluate((el) => el.clientHeight)
+  const initialHeight = await lyricsHeight()
+  await syncTip.click()
+  assert.ok((await lyricsHeight()) > initialHeight)
   await page.getByLabel('Favourite').click()
   await page.getByLabel('Start sync').click()
   await page.locator('.active').getByText('乐').waitFor()
   await page.getByLabel('Pause sync').click()
+  await musicTip.click()
+  assert.equal(await syncTip.count(), 0)
   await page.getByRole('button', { name: 'Settings' }).click()
+  await page.getByRole('button', { name: 'Show player tips again' }).click()
+  await page.getByText('Player tips are on.').waitFor()
   await page
     .getByRole('combobox', { name: 'Pronunciation' })
     .selectOption('keyboard')
@@ -110,10 +193,15 @@ try {
   await highlight.fill('#ffff66')
   await page.getByRole('button', { name: 'Go back' }).click()
   await page.locator('.active').getByText('乐').waitFor()
+  await syncTip.waitFor()
+  await musicTip.click()
   await context.setOffline(true)
   await page.reload()
   await page.getByText('nu', { exact: true }).waitFor()
   await page.getByText('huan', { exact: true }).waitFor()
+  await checkAlignment()
+  assert.equal(await musicTip.count(), 0)
+  await syncTip.waitFor()
   const active = page.locator('.lyrics .active')
   assert.ok(await active.locator('b').first().evaluate(pinyinBelow))
   assert.deepEqual(
@@ -126,12 +214,26 @@ try {
   )
   await page.locator('.lyrics button').last().click()
   await page.locator('.lyrics .active').getByText('钱').waitFor()
+  assert.equal(await syncTip.count(), 0)
   await page.getByLabel('Pause sync').click()
   await page.getByLabel('Go back').click()
-  await page.getByRole('button', { name: 'Library', exact: true }).click()
-  await page.getByText('Favourites', { exact: true }).click()
+  const recent = page.getByRole('region', { name: 'Recent' })
+  await recent.getByText('Test track').waitFor()
+  await page.getByRole('button', { name: 'Favourites', exact: true }).click()
+  await page.getByRole('heading', { name: 'Favourites' }).waitFor()
+  await page.getByRole('button', { name: 'Favourite Test track' }).click()
+  await page.getByText(/Tap the heart/).waitFor()
+  await page.getByRole('button', { name: 'Home' }).click()
+  await recent.getByRole('button', { name: 'Favourite Test track' }).click()
+  await recent.getByRole('button', { name: 'See all' }).click()
+  await page.getByRole('heading', { name: 'Recent' }).waitFor()
+  assert.equal(new URL(page.url()).search, '?recent')
+  page.once('dialog', (dialog) => dialog.dismiss())
+  await page.getByRole('button', { name: /Remove Test track/ }).click()
   await page.getByText('Test track').click()
   await page.getByText('nu', { exact: true }).waitFor()
+  assert.equal(await musicTip.count(), 0)
+  assert.equal(await syncTip.count(), 0)
   // Hold processing open, then simulate a worker failure.
   await page.addInitScript(() => {
     window.Worker = class {
@@ -152,6 +254,25 @@ try {
   await page.locator('.lyrics button').last().click()
   await page.locator('.lyrics .active').getByText('我把钱还给你').waitFor()
   assert.ok(await page.getByLabel('Edit pronunciation').isDisabled())
+  await page.evaluate(() => {
+    const [song] = JSON.parse(localStorage.getItem('recent'))
+    const older = [1, 2, 3].map((id) => ({
+      ...song,
+      id,
+      trackName: 'Older ' + id,
+    }))
+    localStorage.setItem('recent', JSON.stringify([song, ...older]))
+  })
+  await page.goto('http://127.0.0.1:4183/')
+  await recent.getByText('Test track').waitFor()
+  assert.equal(await recent.locator('.entry').count(), 3)
+  await recent.getByRole('button', { name: 'See all' }).click()
+  await recent.getByText('Older 3').waitFor()
+  assert.equal(await recent.locator('.entry').count(), 4)
+  await page.getByRole('button', { name: 'Home' }).click()
+  await page.getByRole('button', { name: 'Favourites', exact: true }).click()
+  await page.getByText('Test track').waitFor()
+  assert.equal(await page.locator('.entry').count(), 1)
   assert.deepEqual(errors, [])
   console.log(
     'Passed search, playback, settings, offline reload, full dictionary and favourites',

@@ -2,7 +2,6 @@
 import { ref, watchEffect, onUnmounted, computed } from 'vue'
 import {
   Settings,
-  Library,
   Heart,
   ChevronRight,
   House,
@@ -30,12 +29,15 @@ import {
 } from './catalog'
 const song = ref<Song>(),
   query = ref(''),
-  busy = ref(false),
+  pending = ref<Song>(),
   error = ref(''),
   notice = ref('')
+const playerSong = computed(() => song.value ?? pending.value)
 const settingsOpen = ref(false)
-const library = ref(false),
-  favoritesOnly = ref(false)
+const page = ref<'home' | 'recent' | 'favorites'>('home')
+const pageTitle = computed(() =>
+  page.value === 'favorites' ? 'Favourites' : 'Recent',
+)
 const recent = ref(
   read<Song[]>(
     'recent',
@@ -54,20 +56,37 @@ const online = ref(navigator.onLine)
 function connectivity() {
   online.value = navigator.onLine
 }
-const list = computed(() =>
-  library.value
-    ? recent.value.filter(
-        (s) => !favoritesOnly.value || favorites.value.includes(s.id),
-      )
-    : picks,
-)
+const sections = computed(() => {
+  if (page.value === 'favorites') {
+    const songs = recent.value.filter((s) => favorites.value.includes(s.id))
+    return [{ title: pageTitle.value, songs, saved: true }]
+  }
+  if (page.value === 'recent')
+    return [{ title: pageTitle.value, songs: recent.value, saved: true }]
+
+  const preview = recent.value.slice(0, 3)
+  const lists = []
+  if (preview.length)
+    lists.push({ title: 'Recent', songs: preview, saved: true })
+  if (online.value) {
+    const songs = picks.filter((pick) => !preview.some((s) => s.id === pick.id))
+    lists.push({ title: 'Karaoke picks', songs, saved: false })
+  }
+  return lists
+})
 function favorite(id: number) {
   favorites.value = favorites.value.includes(id)
     ? favorites.value.filter((i) => i !== id)
     : [...favorites.value, id]
   save('favorites', favorites.value)
 }
-async function forget(id: number) {
+async function forget({ id, trackName }: Song) {
+  if (
+    !confirm(
+      `Remove “${display(trackName)}” from this device? This also deletes its offline lyrics, favourite, timing and pronunciation edits.`,
+    )
+  )
+    return
   await remove(id).catch(() => {})
   for (const prefix of ['timing', 'duration', 'corrections', 'resume'])
     save(prefix + ':' + id, null)
@@ -76,9 +95,9 @@ async function forget(id: number) {
   if (favorites.value.includes(id)) favorite(id)
 }
 let controller: AbortController
-function go(params: string) {
+function go(params: string, preview?: Song) {
   history.pushState({ inApp: true }, '', location.pathname + params)
-  route()
+  route(preview)
 }
 function back() {
   if (history.state?.inApp) history.back()
@@ -92,15 +111,15 @@ function updateQuery(value: string) {
   if (location.search)
     history.replaceState(history.state, '', location.pathname)
 }
-function openSuggestion(id: number) {
+function openSuggestion(item: Song) {
   history.replaceState(
     history.state,
     '',
     location.pathname + '?q=' + encodeURIComponent(query.value.trim()),
   )
-  go('?song=' + id)
+  go('?song=' + item.id, item)
 }
-async function route() {
+async function route(preview?: Song) {
   controller?.abort()
   controller = new AbortController()
   const { signal } = controller
@@ -117,14 +136,32 @@ async function route() {
   window.scrollTo(0, 0)
   if (settingsOpen.value) return
   if (song.value && p.get('song') === String(song.value.id)) return
-  library.value = p.has('library')
+  page.value = p.has('library')
+    ? 'favorites'
+    : p.has('recent')
+      ? 'recent'
+      : 'home'
   query.value = p.get('q') || ''
   error.value = notice.value = ''
   song.value = undefined
-  busy.value = true
+  pending.value = undefined
   try {
     if (p.has('song')) {
       const id = Number(p.get('song'))
+      if (!Number.isSafeInteger(id) || id < 0) {
+        error.value = 'Invalid song link.'
+        return
+      }
+      const known =
+        preview ??
+        recent.value.find((s) => s.id === id) ??
+        picks.find((s) => s.id === id)
+      pending.value = known ?? {
+        id,
+        trackName: '',
+        artistName: '',
+        duration: 0,
+      }
       const item: Song =
         id === 0
           ? demo
@@ -136,6 +173,7 @@ async function route() {
         return
       }
       song.value = item
+      pending.value = undefined
       if (id !== 0) {
         await cache(item).catch(() => {
           if (!signal.aborted) notice.value = 'Offline storage unavailable.'
@@ -152,9 +190,9 @@ async function route() {
   } catch {
     if (!signal.aborted)
       error.value =
-        'Couldn’t reach LRCLIB. Check your connection or open your library.'
+        'Couldn’t reach LRCLIB. Check your connection or try a recent song.'
   } finally {
-    if (!signal.aborted) busy.value = false
+    if (!signal.aborted) pending.value = undefined
   }
 }
 watchEffect(() => {
@@ -163,14 +201,19 @@ watchEffect(() => {
       ? 'Settings'
       : song.value
         ? display(song.value.trackName)
-        : 'Mandarin karaoke') + ' · Pinyin K'
+        : page.value === 'home'
+          ? 'Mandarin karaoke'
+          : pageTitle.value) + ' · Pinyin K'
 })
 for (const event of ['online', 'offline'])
   window.addEventListener(event, connectivity)
-window.addEventListener('popstate', route)
+function onPopState() {
+  route()
+}
+window.addEventListener('popstate', onPopState)
 onUnmounted(() => {
   controller?.abort()
-  window.removeEventListener('popstate', route)
+  window.removeEventListener('popstate', onPopState)
   for (const e of ['online', 'offline'])
     window.removeEventListener(e, connectivity)
 })
@@ -182,13 +225,14 @@ route()
     v-show="!settingsOpen"
     :hidden-page="settingsOpen"
     @settings="go('?settings')"
-    v-if="song"
-    :key="song.id"
-    :song="song"
+    v-if="playerSong"
+    :key="playerSong.id"
+    :song="playerSong"
+    :fetching="!!pending"
     :notice="notice"
-    :favorite="favorites.includes(song.id)"
+    :favorite="favorites.includes(playerSong.id)"
     @back="back"
-    @favorite="favorite(song.id)"
+    @favorite="favorite(playerSong.id)"
   />
   <div v-else-if="!settingsOpen" class="shell">
     <header class="row">
@@ -206,11 +250,11 @@ route()
       </button>
       <button
         class="icon"
-        :aria-label="library ? 'Home' : 'Library'"
-        :title="library ? 'Home' : 'Library'"
-        @click="go(library ? '' : '?library')"
+        :aria-label="page === 'home' ? 'Favourites' : 'Home'"
+        :title="page === 'home' ? 'Favourites' : 'Home'"
+        @click="go(page === 'home' ? '?library' : '')"
       >
-        <House v-if="library" /><Library v-else />
+        <Heart v-if="page === 'home'" /><House v-else />
       </button>
       <button
         class="icon"
@@ -224,73 +268,83 @@ route()
     </header>
     <main>
       <p v-if="!online" class="row">
-        <CloudOff /> Offline · Open a saved song in Library
+        <CloudOff />
+        {{
+          recent.length
+            ? 'Offline · Open a saved song'
+            : 'Offline · Connect to search for songs'
+        }}
       </p>
       <SongSearch
-        v-if="!library && !busy && !error"
+        v-if="page === 'home' && !error"
         :model-value="query"
         @update:model-value="updateQuery"
         :recent="recent"
         :online="online"
         @select="openSuggestion"
       />
-      <h1 v-if="library">Library</h1>
-      <div v-if="library" class="tabs">
-        <button
-          :class="{ chosen: !favoritesOnly }"
-          @click="favoritesOnly = false"
-        >
-          Recent</button
-        ><button
-          :class="{ chosen: favoritesOnly }"
-          @click="favoritesOnly = true"
-        >
-          Favourites
-        </button>
-      </div>
-      <p v-if="busy" role="status">Finding lyrics…</p>
-      <div v-else-if="error" role="alert">
+      <div v-if="error" role="alert">
         <p>{{ error }}</p>
         <button class="soft" @click="back">Go back</button>
       </div>
       <template v-else>
-        <div v-if="!library" class="row heading">
-          <h2>Karaoke picks</h2>
-        </div>
-        <p v-if="library && !list.length">
-          {{
-            favoritesOnly
-              ? 'Tap the heart on a song to save it here.'
-              : 'Songs you open will appear here for offline use.'
-          }}
-        </p>
-        <div class="track row" v-for="s in list" :key="s.id">
-          <button class="entry" @click="go('?song=' + s.id)">
-            <Cover :id="s.id" /><span class="title"
-              >{{ display(s.trackName)
-              }}<small>{{ display(s.artistName) }}</small></span
+        <section
+          v-for="section in sections"
+          :key="section.title"
+          :aria-label="section.title"
+        >
+          <div v-if="page === 'home'" class="row heading">
+            <h2>{{ section.title }}</h2>
+            <button
+              v-if="section.saved"
+              class="green see-all"
+              @click="go('?recent')"
             >
-            <small>{{ time(s.duration) }}</small><ChevronRight
-              v-if="!library"
-            />
-          </button>
-          <template v-if="library"
-            ><button
+              See all <ChevronRight />
+            </button>
+          </div>
+          <h1 v-else>{{ section.title }}</h1>
+          <p v-if="!section.songs.length">
+            {{
+              page === 'favorites'
+                ? 'Tap the heart on a song to save it here.'
+                : 'Songs you open will appear here.'
+            }}
+          </p>
+          <div class="track row" v-for="s in section.songs" :key="s.id">
+            <button class="entry" @click="go('?song=' + s.id, s)">
+              <Cover :id="s.id" />
+              <span class="title"
+                >{{ display(s.trackName)
+                }}<small>{{ display(s.artistName) }}</small></span
+              >
+              <small>{{ time(s.duration) }}</small>
+              <ChevronRight v-if="!section.saved" />
+            </button>
+            <button
+              v-if="section.saved"
               class="icon"
-              aria-label="Favourite"
+              :class="{ green: favorites.includes(s.id) }"
+              :aria-label="'Favourite ' + display(s.trackName)"
+              :aria-pressed="favorites.includes(s.id)"
               @click="favorite(s.id)"
             >
               <Heart
                 :fill="favorites.includes(s.id) ? 'currentColor' : 'none'"
-              /></button
-            ><button
+              />
+            </button>
+            <button
+              v-if="page === 'recent'"
               class="icon"
-              aria-label="Remove from library"
-              @click="forget(s.id)"
+              :aria-label="
+                'Remove ' + display(s.trackName) + ' from this device'
+              "
+              @click="forget(s)"
             >
-              <Trash2 /></button
-          ></template>
-        </div>
+              <Trash2 />
+            </button>
+          </div>
+        </section>
       </template>
       <footer><Disc3 /> Lyrics by LRCLIB · Play music separately</footer>
     </main>

@@ -8,7 +8,7 @@ import Cover from './Cover.vue'
 
 const props = defineProps<{ recent: Song[]; online: boolean }>()
 const query = defineModel<string>({ required: true })
-const emit = defineEmits<{ select: [id: number] }>()
+const emit = defineEmits<{ select: [song: Song] }>()
 const field = ref<HTMLInputElement>()
 const lookup = ref<HTMLElement>()
 function dismiss(e: PointerEvent) {
@@ -87,7 +87,7 @@ function keys(e: KeyboardEvent) {
   if (e.key === 'Enter') {
     e.preventDefault()
     const item = suggestions.value[selected.value]
-    if (visible.value && item) emit('select', item.id)
+    if (visible.value && item) emit('select', item)
     else open.value = true
     return
   }
@@ -172,7 +172,7 @@ function clear() {
           class="entry"
           :aria-selected="selected === i"
           @mousedown.prevent
-          @click="emit('select', s.id)"
+          @click="emit('select', s)"
         >
           <Cover :id="s.id" />
           <span class="title"

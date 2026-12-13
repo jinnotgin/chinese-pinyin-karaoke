@@ -9,6 +9,8 @@ const defaults = {
   size: 28,
   layout: 'both',
   chineseFirst: false,
+  musicTipDismissed: false,
+  syncTipDismissed: false,
 }
 export const prefs = ref({ ...defaults, ...read('display', defaults) })
 // The old player saved "original" even when only the text size was edited.
