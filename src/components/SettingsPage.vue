@@ -36,6 +36,9 @@ function update(key: 'backdrop' | 'accent', e: Event) {
     </header>
     <div
       class="sample"
+      :class="{
+        'chinese-first': prefs.chineseFirst && prefs.layout === 'both',
+      }"
       :style="{
         background: draft.backdrop,
         color: draft.accent,
@@ -76,6 +79,10 @@ function update(key: 'backdrop' | 'accent', e: Event) {
           <option value="han">Chinese only</option>
         </select></label
       >
+      <label v-if="prefs.layout === 'both'">
+        Chinese on top
+        <input type="checkbox" role="switch" v-model="prefs.chineseFirst" />
+      </label>
       <label
         >Text size · {{ prefs.size
         }}<input type="range" min="18" max="44" v-model.number="prefs.size"
@@ -182,6 +189,39 @@ input[type='range'] {
   text-align: center;
   gap: 4px;
   font-size: inherit;
+}
+.sample.chinese-first b {
+  order: 1;
+}
+input[role='switch'] {
+  appearance: none;
+  flex: none;
+  width: 46px;
+  height: 26px;
+  padding: 3px;
+  margin: 6px 0;
+  border-radius: 20px;
+  background: #686477;
+  cursor: pointer;
+}
+input[role='switch']::before {
+  content: '';
+  display: block;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: white;
+}
+input[role='switch']:checked {
+  background: var(--accent);
+}
+input[role='switch']:checked::before {
+  transform: translateX(20px);
+  background: #16131f;
+}
+input[role='switch']:focus-visible {
+  outline: 2px solid white;
+  outline-offset: 3px;
 }
 .sample b {
   font-size: 0.68em;

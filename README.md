@@ -4,10 +4,10 @@ A Vue 3 karaoke companion for Mandarin songs. Play music separately and use the 
 
 ## Local development
 
-Use Node 24 and npm. Run `npm ci`, then `npm run dev`. The service worker runs in the production build. Run `npm run build` and `npm run preview` to try offline mode on localhost. Firebase Hosting serves `dist`. Use HTTPS on a phone for installation and microphone features.
+Use Node 24 and npm. Run `npm ci`, then `npm run dev`. The service worker runs in the production build. Run `npm run build` and `npm run preview` to try offline mode on localhost. Firebase Hosting serves `dist`. Use HTTPS on a phone for installation.
 
-- `npm test` runs conversion, timing and fingerprint tests.
-- `npm run test:browser` builds the PWA and exercises offline use and synthetic audio through Playwright. It uses installed Google Chrome by default. Set CHROME_CHANNEL=chromium to use a Playwright Chromium installation.
+- `npm test` runs conversion, timing and theme tests.
+- `npm run test:browser` builds the PWA and exercises playback and offline use through Playwright. It uses installed Google Chrome by default. Set CHROME_CHANNEL=chromium to use a Playwright Chromium installation.
 
 ## Singing
 
@@ -23,8 +23,6 @@ Open Settings from Home or the player to change colours, character script, pinyi
 ## Local processing
 
 OpenCC creates a simplified copy for line-level pronunciation with pinyin-pro. The worker reads the complete @pinyin-pro/data dictionary (about 19 MB before transport compression), indexes phrases found in the song and exits after conversion. The original script remains available. Workbox precaches the dictionary and app. The glob override in package.json keeps the Workbox build dependency on a patched version.
-
-Find my line is experimental. Select an audio file of the same recording, then tap Listen & sync. A six-second microphone sample is compared with the file using normalised spectral features. Audio is processed in memory and never uploaded. This cannot identify unknown songs. Repeated passages, pitch or tempo changes, other arrangements and loud vocals can prevent a reliable match. Use a line tap as a fallback.
 
 ## Production
 

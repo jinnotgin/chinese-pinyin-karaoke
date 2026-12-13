@@ -88,6 +88,13 @@ try {
   await page
     .getByRole('combobox', { name: 'Pronunciation' })
     .selectOption('keyboard')
+  const order = page.getByRole('switch', { name: 'Chinese on top' })
+  assert.equal(await order.isChecked(), false)
+  await order.click()
+  const pinyinBelow = (el) =>
+    el.getBoundingClientRect().top >
+    el.nextElementSibling.getBoundingClientRect().top
+  assert.ok(await page.locator('.sample b').first().evaluate(pinyinBelow))
   await page.getByText('Cobalt & lemon').click()
   const highlight = page.getByLabel('Highlight')
   await highlight.fill('#142e79')
@@ -100,6 +107,7 @@ try {
   await page.getByText('nu', { exact: true }).waitFor()
   await page.getByText('huan', { exact: true }).waitFor()
   const active = page.locator('.lyrics .active')
+  assert.ok(await active.locator('b').first().evaluate(pinyinBelow))
   assert.deepEqual(
     await active.evaluate((el) => [
       getComputedStyle(el).color,
@@ -108,11 +116,34 @@ try {
     ]),
     ['rgb(255, 255, 102)', '400', '600'],
   )
+  await page.locator('.lyrics button').last().click()
+  await page.locator('.lyrics .active').getByText('钱').waitFor()
+  await page.getByLabel('Pause sync').click()
   await page.getByLabel('Go back').click()
-  await page.getByText('Library', { exact: true }).click()
+  await page.getByRole('button', { name: 'Library', exact: true }).click()
   await page.getByText('Favourites', { exact: true }).click()
   await page.getByText('Test track').click()
   await page.getByText('nu', { exact: true }).waitFor()
+  // Hold processing open, then simulate a worker failure.
+  await page.addInitScript(() => {
+    window.Worker = class {
+      postMessage() {
+        window.failPinyin = () => this.onerror()
+      }
+      terminate() {}
+    }
+  })
+  await page.reload()
+  await page.locator('.lyrics.skeleton').waitFor()
+  assert.equal(await page.locator('.lyrics button').count(), 0)
+  await page.evaluate(() => window.failPinyin())
+  await page
+    .getByRole('status')
+    .filter({ hasText: 'Pinyin unavailable' })
+    .waitFor()
+  await page.locator('.lyrics button').last().click()
+  await page.locator('.lyrics .active').getByText('我把钱还给你').waitFor()
+  assert.ok(await page.getByLabel('Edit pronunciation').isDisabled())
   assert.deepEqual(errors, [])
   console.log(
     'Passed search, playback, settings, offline reload, full dictionary and favourites',

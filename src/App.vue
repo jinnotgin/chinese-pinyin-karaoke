@@ -204,13 +204,23 @@ route()
           /></svg
         >Pinyin K
       </button>
-      <button @click="go(library ? '' : '?library')" class="header-action">
-        <House v-if="library" /><Library v-else />{{
-          library ? 'Home' : 'Library'
-        }}</button
-      ><button class="header-action" @click="go('?settings')">
-        <Settings />Settings</button
-      ><Install />
+      <button
+        class="icon"
+        :aria-label="library ? 'Home' : 'Library'"
+        :title="library ? 'Home' : 'Library'"
+        @click="go(library ? '' : '?library')"
+      >
+        <House v-if="library" /><Library v-else />
+      </button>
+      <button
+        class="icon"
+        aria-label="Settings"
+        title="Settings"
+        @click="go('?settings')"
+      >
+        <Settings />
+      </button>
+      <Install />
     </header>
     <main>
       <p v-if="!online" class="row">

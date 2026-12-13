@@ -104,18 +104,6 @@ header {
 .chosen:hover {
   color: #000;
 }
-.header-action {
-  font-size: 14px;
-  height: 44px;
-  border-radius: 14px;
-  background: var(--surface);
-  border: 1px solid #ffffff16;
-  padding: 0 15px;
-  gap: 8px;
-}
-.header-action svg {
-  color: var(--accent);
-}
 h1 {
   font-size: clamp(38px, 6vw, 64px);
   line-height: 1.03;
@@ -238,15 +226,6 @@ li {
     height: 34px;
     width: 34px;
   }
-  .header-action {
-    flex-direction: column;
-    gap: 4px;
-    height: 56px;
-    width: clamp(56px, 16vw, 72px);
-    font-size: 11px;
-    padding: 0;
-    font-weight: 650;
-  }
   h1 {
     font-size: 34px;
   }
@@ -274,8 +253,5 @@ li {
   .brand-mark {
     height: 29px;
     width: 29px;
-  }
-  .header-action {
-    width: 53px;
   }
 }

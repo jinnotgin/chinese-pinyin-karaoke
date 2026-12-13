@@ -8,6 +8,7 @@ import {
   Play,
   Pause,
   AudioLines,
+  TriangleAlert,
   RotateCcw,
   X,
   Undo2,
@@ -17,7 +18,6 @@ import {
   Check,
 } from '@lucide/vue'
 import { prefs, display } from '../preferences'
-import Listen from './Listen.vue'
 import Cover from './Cover.vue'
 import { read, save, time, type Song } from '../catalog'
 import {
@@ -108,7 +108,9 @@ const index = computed(() =>
     : current(track.value.lines, position.value),
 )
 const tokens = ref<Token[][]>([]),
-  status = ref('Loading pinyin…')
+  loading = ref(true),
+  warning = ref(''),
+  status = ref('')
 const changes = ref(read<Record<string, string>>('corrections:' + song.id, {}))
 const editing = ref(false),
   word = ref(''),
@@ -226,20 +228,37 @@ function remember() {
 function reflow() {
   if (!detached.value) center(false)
 }
+let deadline: number
+function stopProcessing() {
+  clearTimeout(deadline)
+  worker?.terminate()
+  worker = undefined
+}
+function finishProcessing(result?: { tokens: Token[][]; expanded: boolean }) {
+  if (!loading.value) return
+  stopProcessing()
+  if (result) {
+    tokens.value = result.tokens
+    if (!result.expanded) warning.value = 'Basic dictionary only'
+  } else {
+    warning.value = 'Pinyin unavailable · Showing plain lyrics'
+  }
+  loading.value = false
+  nextTick(reflow)
+}
 onMounted(() => {
-  worker = new Worker(new URL('../pinyin.worker.ts', import.meta.url), {
-    type: 'module',
-  })
-  worker.onmessage = ({ data }) => {
-    tokens.value = data.tokens
-    status.value = data.expanded ? '' : 'Basic dictionary only'
-    worker?.terminate()
-    nextTick(reflow)
+  const fallback = () => finishProcessing()
+  try {
+    worker = new Worker(new URL('../pinyin.worker.ts', import.meta.url), {
+      type: 'module',
+    })
+    worker.onmessage = ({ data }) => finishProcessing(data)
+    worker.onerror = worker.onmessageerror = fallback
+    deadline = window.setTimeout(fallback, 15000)
+    worker.postMessage(track.value.lines.map((l) => l.text))
+  } catch {
+    fallback()
   }
-  worker.onerror = () => {
-    status.value = 'Pinyin unavailable. Reopen to retry.'
-  }
-  worker.postMessage(track.value.lines.map((l) => l.text))
   window.addEventListener('pagehide', remember)
   window.addEventListener('resize', reflow)
   document.addEventListener('visibilitychange', wake)
@@ -249,7 +268,7 @@ onUnmounted(() => {
   remember()
   window.removeEventListener('pagehide', remember)
   pause()
-  worker?.terminate()
+  stopProcessing()
   window.removeEventListener('resize', reflow)
   document.removeEventListener('visibilitychange', wake)
 })
@@ -301,8 +320,9 @@ function toggleEditing() {
         <Settings />
       </button>
     </div>
-    <div class="mode">
-      <AudioLines />
+    <div class="mode" :class="{ warning }" role="status">
+      <TriangleAlert v-if="warning" />
+      <AudioLines v-else />
       {{
         marking
           ? 'Tap at each line start'
@@ -313,10 +333,33 @@ function toggleEditing() {
               : ''
       }}
       <span v-if="marking || custom || !track.exact">·</span>
-      {{ status || notice || 'Play music separately' }}
+      {{
+        loading
+          ? 'Loading pinyin…'
+          : warning || status || notice || 'Play music separately'
+      }}
     </div>
     <div
+      v-if="loading"
+      class="lyrics skeleton"
+      aria-hidden="true"
+      :style="{ '--size': prefs.size + 'px' }"
+    >
+      <div
+        v-for="width in [86, 58, 92, 72, 48, 80]"
+        :key="width"
+        :style="{ width: width + '%' }"
+      >
+        <i v-if="prefs.layout !== 'han'" />
+        <span v-if="prefs.layout !== 'py'" />
+      </div>
+    </div>
+    <div
+      v-else
       class="lyrics"
+      :class="{
+        'chinese-first': prefs.chineseFirst && prefs.layout === 'both',
+      }"
       ref="scroll"
       @wheel="detached = true"
       @touchmove="detached = true"
@@ -359,7 +402,6 @@ function toggleEditing() {
         </button>
       </div>
       <div class="tools" v-else>
-        <Listen @sync="sync" />
         <button v-if="editing" class="soft" @click="editing = false">
           <Check /> Done editing
         </button>
@@ -403,7 +445,7 @@ function toggleEditing() {
         </button>
         <button @click="seek(position + 0.5)"><Redo2 />+0.5s</button>
         <button
-          :disabled="marking"
+          :disabled="marking || !tokens.length"
           aria-label="Edit pronunciation"
           :class="{ green: editing }"
           @click="toggleEditing"
@@ -497,6 +539,46 @@ function toggleEditing() {
   color: var(--accent);
   width: 16px;
 }
+.mode.warning,
+.mode.warning svg {
+  color: #ffd18a;
+}
+.mode.warning {
+  padding: 0 12px;
+}
+.lyrics.skeleton {
+  overflow: hidden;
+}
+.skeleton > div {
+  display: grid;
+  gap: 0.42em;
+  margin: 0 auto;
+  padding: 0.8em 0;
+  font-size: var(--size);
+}
+.skeleton i,
+.skeleton span {
+  height: 0.72em;
+  border-radius: 0.18em;
+  background: #c2bdd02b;
+}
+.skeleton i {
+  height: 0.46em;
+  opacity: 0.7;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .skeleton > div {
+    animation: pulse-lyrics 1.4s ease-in-out infinite alternate;
+  }
+}
+@keyframes pulse-lyrics {
+  from {
+    opacity: 0.48;
+  }
+  to {
+    opacity: 1;
+  }
+}
 .lyrics {
   overflow: auto;
   position: relative;
@@ -531,12 +613,16 @@ function toggleEditing() {
   flex-direction: column;
   align-items: center;
   min-width: 0.32em;
+  gap: 4px;
 }
 .lyrics b {
   font-size: 0.68em;
   font-weight: 600;
   padding: 0 0.18em;
-  margin-bottom: 4px;
+}
+
+.lyrics.chinese-first b {
+  order: 1;
 }
 .lyrics .past {
   color: #a8a1b3;
@@ -635,7 +721,7 @@ label input[type='range'] {
     padding: 3px 12px;
   }
   .deck .tools:not(.marking),
-  .mode,
+  .mode:not(.warning),
   .times {
     display: none;
   }
