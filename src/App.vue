@@ -294,15 +294,9 @@ route()
     <header class="row">
       <button class="brand" @click="go('')">
         <svg class="brand-mark" viewBox="0 0 128 128" aria-hidden="true">
-          <rect width="128" height="128" rx="31" fill="var(--accent)" />
-          <path
-            fill="none"
-            stroke="#17151e"
-            stroke-width="12"
-            stroke-linecap="round"
-            d="M46 32H82M42 56Q50 47 67 47Q88 47 88 67V96M88 69C69 66 38 65 38 84C38 103 75 102 88 84"
-          /></svg
-        >Pinyin K
+          <use href="/icon.svg#mark" color="var(--accent)" />
+        </svg>
+        Pinyin K
       </button>
       <button
         class="icon"

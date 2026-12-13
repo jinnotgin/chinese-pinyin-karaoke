@@ -1,3 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
-<rect width="128" height="128" rx="31" fill="#c5fb70"/>
-<g fill="none" stroke="#17151e" stroke-width="12" stroke-linecap="round"><path d="M46 32H82M42 56Q50 47 67 47Q88 47 88 67V96M88 69C69 66 38 65 38 84C38 103 75 102 88 84"/></g></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" color="#c5fb70">
+  <g id="mark">
+    <rect width="128" height="128" rx="31" fill="currentColor"/>
+    <circle cx="64" cy="64" r="50" fill="#17151e"/>
+    <g fill="none" stroke="currentColor" stroke-linecap="round">
+      <g transform="translate(19.5 22.72) scale(0.68)">
+        <path d="M46 19H82" stroke-width="11"/>
+        <path d="M42 56Q50 47 67 47Q88 47 88 67V96M88 69C69 66 38 65 38 84C38 103 75 102 88 84" stroke-width="12"/>
+      </g>
+      <path d="M23 62Q24 46 36 34M105 66Q104 82 92 94" stroke-width="3"/>
+    </g>
+  </g>
+</svg>
