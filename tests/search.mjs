@@ -97,9 +97,17 @@ try {
   await field.fill('告白气')
   await pending
   await first.filter({ hasText: '告白气球' }).waitFor()
+  const skeleton = page
+    .getByRole('status')
+    .filter({ hasText: 'Searching LRCLIB' })
+  await skeleton.waitFor()
+  await field.press('ArrowDown')
+  assert.equal(await first.getAttribute('aria-selected'), 'true')
   const localCount = await options.count()
   delayed.resolve()
   await options.filter({ hasText: 'Faye Wong' }).waitFor()
+  await skeleton.waitFor({ state: 'detached' })
+  assert.equal(await first.getAttribute('aria-selected'), 'true')
   assert.equal(await options.count(), localCount + 2)
   assert.match(await first.innerText(), /告白气球/)
   assert.equal(await options.filter({ hasText: 'Sing and Play' }).count(), 0)
@@ -124,6 +132,7 @@ try {
   const failed = page.waitForResponse((r) => r.status() === 503)
   await field.fill('lonjuanfeng')
   await failed
+  await skeleton.waitFor({ state: 'detached' })
   await first.filter({ hasText: '龙卷风' }).waitFor()
   await page.goto(url + '?recent')
   await page.locator('.track img:visible').waitFor()

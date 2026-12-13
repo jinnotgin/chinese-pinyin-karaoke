@@ -254,63 +254,83 @@ function clear() {
         <X />
       </button>
     </div>
-    <div v-show="visible" class="matches" ref="panel">
-      <button
-        v-if="versions"
-        class="more"
-        @mousedown.prevent
-        @click="backToResults"
-      >
-        ← Back to results
-      </button>
-      <div id="suggestions" role="listbox" aria-label="Song suggestions">
-        <div
-          v-for="(s, i) in suggestions"
-          :id="'suggestion-' + i"
-          :key="s.id ?? s.key"
-          role="option"
-          class="entry"
-          :aria-selected="selected === i"
+    <div v-show="visible" class="matches">
+      <div class="results" ref="panel">
+        <button
+          v-if="versions"
+          class="more"
           @mousedown.prevent
-          @click="choose(s)"
+          @click="backToResults"
         >
-          <Cover :id="s.id ?? i + 1" :song="s.id === null ? undefined : s" />
-          <span class="title"
-            >{{ display(s.trackName)
-            }}<small>{{ display(s.artistName) }}</small></span
+          ← Back to results
+        </button>
+        <div id="suggestions" role="listbox" aria-label="Song suggestions">
+          <div
+            v-for="(s, i) in suggestions"
+            :id="'suggestion-' + i"
+            :key="s.id ?? s.key"
+            role="option"
+            class="entry"
+            :aria-selected="selected === i"
+            @mousedown.prevent
+            @click="choose(s)"
           >
-          <small>{{
-            s.id === null
-              ? ''
-              : (s.syncedLyrics || s.hasTiming
-                  ? 'Synced · '
-                  : s.plainLyrics
-                    ? 'Plain · '
-                    : '') + time(s.duration)
-          }}</small>
+            <Cover :id="s.id ?? i + 1" :song="s.id === null ? undefined : s" />
+            <span class="title"
+              >{{ display(s.trackName)
+              }}<small>{{ display(s.artistName) }}</small></span
+            >
+            <small>{{
+              s.id === null
+                ? ''
+                : (s.syncedLyrics || s.hasTiming
+                    ? 'Synced · '
+                    : s.plainLyrics
+                      ? 'Plain · '
+                      : '') + time(s.duration)
+            }}</small>
+          </div>
+        </div>
+        <button
+          v-if="candidates.length > limit"
+          class="more"
+          @mousedown.prevent
+          @click="limit += 12"
+        >
+          Show more songs
+        </button>
+        <p role="status" v-if="loading || failed || !suggestions.length">
+          {{
+            loading || (!versions && searching)
+              ? 'Searching…'
+              : failed
+                ? 'Couldn’t load lyrics. Check your connection and try again.'
+                : !online
+                  ? 'No saved songs match.'
+                  : versions
+                    ? 'No lyrics found for ' + versions.title.trackName + '.'
+                    : 'No matches. Try another title or artist.'
+          }}
+        </p>
+      </div>
+      <div
+        v-if="
+          online &&
+          searching &&
+          suggestions.length &&
+          !versions &&
+          !loading &&
+          !failed
+        "
+        class="search-skeleton"
+        role="status"
+      >
+        <span aria-hidden="true"></span>
+        <div>
+          <span aria-hidden="true"></span>
+          <small>Searching LRCLIB…</small>
         </div>
       </div>
-      <button
-        v-if="candidates.length > limit"
-        class="more"
-        @mousedown.prevent
-        @click="limit += 12"
-      >
-        Show more songs
-      </button>
-      <p role="status" v-if="loading || failed || !suggestions.length">
-        {{
-          loading || (!versions && searching)
-            ? 'Searching…'
-            : failed
-              ? 'Couldn’t load lyrics. Check your connection and try again.'
-              : !online
-                ? 'No saved songs match.'
-                : versions
-                  ? 'No lyrics found for ' + versions.title.trackName + '.'
-                  : 'No matches. Try another title or artist.'
-        }}
-      </p>
     </div>
   </div>
 </template>
@@ -352,8 +372,49 @@ input::-webkit-search-cancel-button {
   box-shadow: 0 12px 32px #0008;
   border-radius: 16px;
   max-height: min(46dvh, 430px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.results {
   overflow: auto;
   overscroll-behavior: contain;
+}
+.search-skeleton {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 10px 16px;
+  flex: none;
+  color: var(--dim);
+}
+.search-skeleton div {
+  flex: 1;
+}
+.search-skeleton span {
+  display: block;
+  height: 14px;
+  width: min(65%, 180px);
+  border-radius: 4px;
+  background: #c2bdd02b;
+}
+.search-skeleton > span {
+  width: 41px;
+  height: 41px;
+  border-radius: 11px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .search-skeleton span {
+    animation: pulse-search 1s ease-in-out infinite alternate;
+  }
+}
+@keyframes pulse-search {
+  from {
+    opacity: 0.4;
+  }
+  to {
+    opacity: 1;
+  }
 }
 .entry small {
   white-space: normal;
