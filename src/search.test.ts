@@ -1,0 +1,73 @@
+import { expect, it } from 'vitest'
+import { lookupCatalog, discoveredTitles, rankVersions } from './search'
+import { matchGroup } from './musicbrainz'
+
+it.each([
+  'long juan Feng jay Chou',
+  'lonjuanfeng',
+  'lóng juǎn fēng',
+  'long2juan3feng1',
+  'Jay Chou ljf',
+  '龍捲風',
+  '龙卷风',
+  'ljf',
+  'longjaunfeng',
+])('finds Tornado for %s', (q) => {
+  expect(lookupCatalog(q)[0]?.known?.id).toBe(10662462)
+})
+it('uses known duets and stage names', () => {
+  expect(lookupCatalog('Wu ding')[0].known?.id).toBe(35821409)
+  expect(lookupCatalog('Jj Lin')[0].known?.id).toBe(32247725)
+  expect(lookupCatalog('Jj Lin').length).toBeGreaterThan(100)
+  expect(lookupCatalog('G.E.M. 泡沫')[0].known?.id).toBe(28365641)
+  expect(lookupCatalog('xyzunknown')).toEqual([])
+})
+it('ranks discoveries by artist, title, length and timing', () => {
+  const extra = discoveredTitles({
+    id: 'a',
+    name: '王菲',
+    aliases: ['Faye Wong'],
+    titles: { 紅豆: [240], 红豆: [242] },
+    offset: 2,
+    total: 2,
+  })
+  const title = lookupCatalog('hong dou Faye Wong', extra)[0]
+  expect(title.lengths).toEqual([240, 242])
+  const song = {
+    id: 1,
+    trackName: '红豆',
+    artistName: 'Faye Wong',
+    duration: 241,
+    syncedLyrics: 'line',
+  }
+  expect(
+    rankVersions(title, [
+      { ...song, id: 2, artistName: 'Other' },
+      { ...song, id: 3, duration: 300 },
+      { ...song, id: 4, syncedLyrics: '' },
+      song,
+    ])[0],
+  ).toEqual(song)
+})
+it('requires a single release group matching both artist and album', () => {
+  const release = {
+    title: '紅豆',
+    'artist-credit': [
+      {
+        name: '王菲',
+        artist: { name: '王菲', id: 'a', aliases: [{ name: 'Faye Wong' }] },
+      },
+    ],
+    'release-group': { id: 'b' },
+  }
+  expect(matchGroup([release, release], 'Faye Wong', '红豆')).toBe('b')
+  expect(
+    matchGroup(
+      [release, { ...release, 'release-group': { id: 'c' } }],
+      '王菲',
+      '紅豆',
+    ),
+  ).toBeNull()
+  expect(matchGroup([release], 'Other', '紅豆')).toBeNull()
+  expect(matchGroup([release], '王菲', '紅豆 Live')).toBeNull()
+})

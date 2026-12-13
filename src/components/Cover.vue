@@ -1,6 +1,45 @@
 <script setup lang="ts">
-import { picks } from '../catalog'
-const { id } = defineProps<{ id: number }>()
+import { picks, type Song } from '../catalog'
+import { onMounted, onUnmounted, ref, watch } from 'vue'
+import { coverGroup } from '../musicbrainz'
+const { id, song } = defineProps<{ id: number; song?: Song }>()
+const element = ref<HTMLElement>()
+const visible = ref(false)
+const online = ref(navigator.onLine)
+const src = ref('')
+const loaded = ref(false)
+function connectivity() {
+  online.value = navigator.onLine
+}
+const observer = new IntersectionObserver(
+  ([entry]) => (visible.value = entry.isIntersecting),
+)
+onMounted(() => {
+  observer.observe(element.value!)
+  window.addEventListener('online', connectivity)
+  window.addEventListener('offline', connectivity)
+})
+onUnmounted(() => {
+  observer.disconnect()
+  window.removeEventListener('online', connectivity)
+  window.removeEventListener('offline', connectivity)
+})
+watch([() => song, visible, online], ([item, show, connected], _, cleanup) => {
+  loaded.value = false
+  src.value = ''
+  if (!show || !connected || !item?.id) return
+  const controller = new AbortController()
+  const timer = setTimeout(async () => {
+    const group = await coverGroup(item, controller.signal).catch(() => null)
+    if (group && !controller.signal.aborted)
+      src.value =
+        'https://coverartarchive.org/release-group/' + group + '/front-250'
+  }, 450)
+  cleanup(() => {
+    clearTimeout(timer)
+    controller.abort()
+  })
+})
 const colors = [
   ['#29204b', '#fe817d', '#ffeba2'],
   ['#11164c', '#7597eb', '#e1f7ff'],
@@ -19,11 +58,20 @@ const [a, b, c] =
 <template>
   <span
     class="art"
+    ref="element"
     :style="{
       background: 'linear-gradient(160deg,' + a + ',' + b + ' 70%,' + a + ')',
     }"
   >
-    <svg viewBox="0 0 100 100" aria-hidden="true">
+    <img
+      v-if="src"
+      v-show="loaded"
+      :src="src"
+      alt=""
+      referrerpolicy="no-referrer"
+      @load="loaded = true"
+      @error="loaded = false" />
+    <svg v-show="!loaded" viewBox="0 0 100 100" aria-hidden="true">
       <circle :cx="id % 2 ? 34 : 66" :cy="id % 3 ? 42 : 55" r="22" :fill="c" />
       <path
         :fill="a"
@@ -49,6 +97,11 @@ const [a, b, c] =
   aspect-ratio: 1;
   border-radius: 11px;
   overflow: hidden;
+}
+.art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
 .art svg {
   width: 100%;

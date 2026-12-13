@@ -25,9 +25,12 @@ try {
     syncedLyrics:
       '[00:00.00]女孩！ oh\n[00:00.60]音樂 yeah\n[00:05.00]曾经有那一刻 回头竟然认不得\n[00:07.00]的地方和那些 走过的 yeah\n[00:08.00]曾经有那一刻回头竟然认不得\n[00:09.00]我把钱还给你',
   }
+  await page.route('https://coverartarchive.org/**', (route) => route.abort())
   await page.route('https://lrclib.net/api/**', (route) =>
     route.fulfill({
-      json: route.request().url().includes('search?') ? [song] : song,
+      json: route.request().url().includes('search?')
+        ? [{ ...song, syncedLyrics: null }]
+        : song,
     }),
   )
   await page.addInitScript(
@@ -254,7 +257,11 @@ try {
   await page.getByRole('heading', { name: 'Favourites' }).waitFor()
   await page.getByRole('button', { name: 'Favourite Test track' }).click()
   await page.getByText(/Tap the heart/).waitFor()
-  await page.getByRole('button', { name: 'Home' }).click()
+  await page.getByRole('button', { name: 'Back to Home' }).click()
+  await recent.getByText('Test track').waitFor()
+  await page.getByRole('button', { name: 'Favourites', exact: true }).click()
+  await page.getByRole('heading', { name: 'Favourites' }).waitFor()
+  await page.getByRole('button', { name: 'Home', exact: true }).click()
   await recent.getByRole('button', { name: 'Favourite Test track' }).click()
   await recent.getByRole('button', { name: 'See all' }).click()
   await page.getByRole('heading', { name: 'Recent' }).waitFor()

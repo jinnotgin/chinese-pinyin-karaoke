@@ -163,7 +163,10 @@ async function route(preview?: Song) {
         id === 0
           ? demo
           : ((await cached(id).catch(() => undefined)) ??
-            (await api('get/' + id, signal)))
+            (preview?.id === id &&
+            (preview.syncedLyrics?.trim() || preview.plainLyrics?.trim())
+              ? preview
+              : await api('get/' + id, signal)))
       if (signal.aborted) return
       if (!item.syncedLyrics?.trim() && !item.plainLyrics?.trim()) {
         error.value = 'No lyrics for this recording. Try another version.'
@@ -176,9 +179,17 @@ async function route(preview?: Song) {
           if (!signal.aborted) notice.value = 'Offline storage unavailable.'
         })
         if (signal.aborted) return
-        const { trackName, artistName, duration, syncedLyrics } = item
+        const { trackName, artistName, albumName, duration, syncedLyrics } =
+          item
         recent.value = [
-          { id, trackName, artistName, duration, hasTiming: !!syncedLyrics },
+          {
+            id,
+            trackName,
+            artistName,
+            albumName,
+            duration,
+            hasTiming: !!syncedLyrics,
+          },
           ...recent.value.filter((s) => s.id !== id),
         ]
         save('recent', recent.value)
@@ -301,12 +312,7 @@ route()
             </button>
           </div>
           <div v-else class="row page-heading">
-            <button
-              v-if="page === 'recent'"
-              class="icon"
-              aria-label="Back to Home"
-              @click="back"
-            >
+            <button class="icon" aria-label="Back to Home" @click="back">
               <ArrowLeft />
             </button>
             <h1>{{ section.title }}</h1>
@@ -320,7 +326,7 @@ route()
           </p>
           <div class="track row" v-for="s in section.songs" :key="s.id">
             <button class="entry" @click="go('?song=' + s.id, s)">
-              <Cover :id="s.id" />
+              <Cover :id="s.id" :song="s" />
               <span class="title"
                 >{{ display(s.trackName)
                 }}<small>{{ display(s.artistName) }}</small></span

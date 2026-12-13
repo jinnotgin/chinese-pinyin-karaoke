@@ -319,7 +319,7 @@ function toggleEditing() {
       <button class="icon" aria-label="Go back" @click="$emit('back')">
         <ArrowLeft />
       </button>
-      <Cover :id="song.id" />
+      <Cover :id="song.id" :song="song" />
       <div
         v-if="!song.trackName && fetching"
         class="title placeholder"

@@ -1,13 +1,13 @@
 # Pinyin K
 
-A Vue 3 karaoke companion for Mandarin songs. Play music separately and use the app to follow the lyrics. Search and recording metadata come from [LRCLIB](https://lrclib.net/docs). No model, account or API key is required.
+A Vue 3 karaoke companion for Mandarin songs. Play music separately and use the app to follow the lyrics. It combines a local [MusicBrainz](https://musicbrainz.org/) catalogue with browser requests to [LRCLIB](https://lrclib.net/docs) for recordings and lyrics. No model, account or API key is required.
 
 ## Local development
 
 Use Node 24 and npm. Run `npm ci`, then `npm run dev`. The service worker runs in the production build. Run `npm run build` and `npm run preview` to try offline mode on localhost. Firebase Hosting serves `dist`. Use HTTPS on a phone for installation.
 
-- `npm test` runs conversion, timing and theme tests.
-- `npm run test:browser` builds the PWA and exercises playback and offline use through Playwright. It uses installed Google Chrome by default. Set CHROME_CHANNEL=chromium to use a Playwright Chromium installation.
+- `npm test` runs search, recording and artwork matching, conversion, timing and theme tests.
+- `npm run test:browser` builds the PWA and exercises search, artist discovery, artwork, playback and offline use through Playwright. It uses installed Google Chrome by default. Set CHROME_CHANNEL=chromium to use a Playwright Chromium installation.
 
 ## Singing
 
@@ -20,6 +20,20 @@ Open Settings from Home or the player to change colours, character script, pinyi
 - The pencil enables per-character corrections. Enter a syllable with tone marks for conversion to other display modes. Standard 女 is nǚ. Keyboard mode removes diacritics, giving nu.
 - Opened lyrics are cached in IndexedDB. Preferences, favourites, corrections, positions and timings use local storage. Home shows the three most recently opened songs. Choose **See all** to manage the full history. Removing a song from Recent clears its local data. Removing it from Favourites keeps the offline copy and edits. Data is browser-specific and may be evicted. Previously opened songs from the old app need to be opened online once.
 - Use Install app for native installation when offered or browser-specific directions. Allow the first online load to finish before going offline.
+
+## Search and covers
+
+Try `long juan Feng jay Chou`, `lonjuanfeng`, `ljf`, `Wu ding` or `Jj Lin`. The app indexes Jay Chou, JJ Lin and G.E.M. locally. It normalizes Simplified and Traditional Chinese and accepts pinyin with spaces, tone marks or tone numbers. Typo matching allows one edit from five characters and two from nine. Short queries, homophones and characters with several readings can produce ambiguous results.
+
+- Known songs open their LRCLIB recording directly. For other titles, **Find versions** searches by title and artist, then tries the title alone and an alternate script if necessary. Compare artist, album, timing and duration before choosing. A saved choice appears first for that title. Use **Find versions** again to change it.
+- Without catalogue matches, the browser searches LRCLIB directly. **Search LRCLIB** also lets you bypass local matches. All lyrics traffic uses the stable v1 endpoints under `https://lrclib.net/api/`. Offline search only offers previously opened recordings.
+- For more artists, enter the artist name alone, choose **Find artist on MusicBrainz**, check the name and description, then choose **Add songs**. **Load more** fetches another page of up to 100 recordings. Return to suggestions or type a new query. IndexedDB retains imported metadata on that origin until browser data is cleared or evicted. Coverage depends on MusicBrainz aliases and the pages imported. A catalogue title does not guarantee lyrics.
+- Known cover mappings use MusicBrainz release groups. Other album lookups require an exact normalized album and artist credit or alias with a single matching release group. Searches with more than 25 release candidates are skipped. The app requests [Cover Art Archive](https://coverartarchive.org/) 250px thumbnails for visible library and player covers and the first three search results. Offline, missing, failed and ambiguous covers retain generated art. Cover images depend on normal browser caching.
+- MusicBrainz requests run serially with a 1.5 second interval and a cooldown on throttling or server errors. Web Locks and local storage coordinate tabs where supported. Album matches are cached for 30 days and misses for one day. Discovery sends the artist query to MusicBrainz. Artwork lookups may send artist and album names to MusicBrainz and release group IDs to the archive.
+
+### Refreshing the starter catalogue
+
+The static build uses checked-in title and duration snapshots. To update them, edit `catalog/artists.json` (MusicBrainz artist ID, name, English name, optional aliases) and run `npm run catalog:refresh` from the project root. The importer pages through MusicBrainz recordings and atomically replaces each completed artist file in `catalog/titles`. It keeps Han-only titles of 1–22 characters. Review the diff and any failures before committing. Keep the curated LRCLIB IDs in `catalog/picks.json` and corresponding release group IDs in `src/musicbrainz.ts` under manual review. Run both test commands after changes. Refreshing requires network access and is separate from the hosting build.
 
 ## Local processing
 
