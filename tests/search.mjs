@@ -97,10 +97,10 @@ try {
   await field.fill('告白气')
   await pending
   await first.filter({ hasText: '告白气球' }).waitFor()
-  const skeleton = page
-    .getByRole('status')
-    .filter({ hasText: 'Searching LRCLIB' })
+  const skeleton = page.getByRole('status', { name: 'Loading results' })
   await skeleton.waitFor()
+  assert.equal((await skeleton.innerText()).trim(), '')
+  assert.equal(await skeleton.locator('span:visible').count(), 3)
   await field.press('ArrowDown')
   assert.equal(await first.getAttribute('aria-selected'), 'true')
   const localCount = await options.count()

@@ -43,6 +43,11 @@ const searching = ref(false)
 const failed = ref(false)
 const candidates = computed(() => versions.value?.songs ?? results.value)
 const suggestions = computed(() => candidates.value.slice(0, limit.value))
+const showSkeleton = computed(
+  () =>
+    !failed.value &&
+    (loading.value || (props.online && searching.value && !versions.value)),
+)
 let resolving: AbortController | undefined
 async function choose(item: Suggestion) {
   resolving?.abort()
@@ -299,36 +304,31 @@ function clear() {
         >
           Show more songs
         </button>
-        <p role="status" v-if="loading || failed || !suggestions.length">
+        <p
+          role="status"
+          v-if="failed || (!suggestions.length && !showSkeleton)"
+        >
           {{
-            loading || (!versions && searching)
-              ? 'Searching…'
-              : failed
-                ? 'Couldn’t load lyrics. Check your connection and try again.'
-                : !online
-                  ? 'No saved songs match.'
-                  : versions
-                    ? 'No lyrics found for ' + versions.title.trackName + '.'
-                    : 'No matches. Try another title or artist.'
+            failed
+              ? 'Couldn’t load lyrics. Check your connection and try again.'
+              : !online
+                ? 'No saved songs match.'
+                : versions
+                  ? 'No lyrics found for ' + versions.title.trackName + '.'
+                  : 'No matches. Try another title or artist.'
           }}
         </p>
       </div>
       <div
-        v-if="
-          online &&
-          searching &&
-          suggestions.length &&
-          !versions &&
-          !loading &&
-          !failed
-        "
+        v-if="showSkeleton"
         class="search-skeleton"
         role="status"
+        aria-label="Loading results"
       >
         <span aria-hidden="true"></span>
         <div>
           <span aria-hidden="true"></span>
-          <small>Searching LRCLIB…</small>
+          <span aria-hidden="true"></span>
         </div>
       </div>
     </div>
@@ -386,7 +386,6 @@ input::-webkit-search-cancel-button {
   gap: 16px;
   padding: 10px 16px;
   flex: none;
-  color: var(--dim);
 }
 .search-skeleton div {
   flex: 1;
@@ -397,6 +396,11 @@ input::-webkit-search-cancel-button {
   width: min(65%, 180px);
   border-radius: 4px;
   background: #c2bdd02b;
+}
+.search-skeleton span + span {
+  margin-top: 7px;
+  width: min(40%, 110px);
+  height: 10px;
 }
 .search-skeleton > span {
   width: 41px;
