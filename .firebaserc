@@ -1,5 +1,18 @@
 {
   "projects": {
     "default": "chinese-karaoke-lyrics"
-  }
+  },
+  "targets": {
+    "chinese-karaoke-lyrics": {
+      "hosting": {
+        "original": [
+          "chinese-karaoke-lyrics"
+        ],
+        "pinyink": [
+          "pinyink"
+        ]
+      }
+    }
+  },
+  "etags": {}
 }

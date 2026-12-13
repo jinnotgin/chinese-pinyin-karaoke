@@ -25,3 +25,7 @@ Open Settings from Home or the player to change colours, character script, pinyi
 OpenCC creates a simplified copy for line-level pronunciation with pinyin-pro. The worker reads the complete @pinyin-pro/data dictionary (about 19 MB before transport compression), indexes phrases found in the song and exits after conversion. The original script remains available. Workbox precaches the dictionary and app. The glob override in package.json keeps the Workbox build dependency on a patched version.
 
 Find my line is experimental. Select an audio file of the same recording, then tap Listen & sync. A six-second microphone sample is compared with the file using normalised spectral features. Audio is processed in memory and never uploaded. This cannot identify unknown songs. Repeated passages, pitch or tempo changes, other arrangements and loud vocals can prevent a reliable match. Use a line tap as a fallback.
+
+## Production
+
+Cloudflare Pages builds `main` automatically at https://pinyink.pages.dev. For Firebase Hosting, run `npm run build` and then `npx firebase-tools deploy --only hosting` to publish the same build to both https://chinese-karaoke-lyrics.web.app and https://pinyink.web.app. Each origin has its own offline library and settings.
