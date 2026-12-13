@@ -86,6 +86,15 @@ try {
   await script.selectOption('tw')
   await page.getByRole('button', { name: 'Go back' }).click()
   await page.getByText('最長的電影', { exact: false }).waitFor()
+  const footer = page.locator('footer')
+  await footer
+    .getByText('Made by Jin · © ' + new Date().getFullYear(), { exact: false })
+    .waitFor()
+  assert.equal(
+    await footer.getByRole('link', { name: 'Jin' }).getAttribute('href'),
+    'https://jinn.me',
+  )
+  assert.match(await footer.locator('.version').innerText(), /^[0-9a-f]{7}$/)
   await page.getByRole('button', { name: 'Settings' }).click()
   await script.selectOption('cn')
   await page.getByRole('button', { name: 'Go back' }).click()

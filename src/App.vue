@@ -92,6 +92,8 @@ async function forget({ id, trackName }: Song) {
   if (favorites.value.includes(id)) favorite(id)
 }
 let controller: AbortController
+const year = new Date().getFullYear()
+const commit = __COMMIT__
 function go(params: string, preview?: Song) {
   history.pushState({ inApp: true }, '', location.pathname + params)
   route(preview)
@@ -359,7 +361,23 @@ route()
           </div>
         </section>
       </template>
-      <footer><Disc3 /> Lyrics by LRCLIB · Play music separately</footer>
+      <footer>
+        <p><Disc3 /> Lyrics by LRCLIB · Play music separately</p>
+        <p>
+          <span
+            >Made by
+            <a href="https://jinn.me" target="_blank" rel="noopener">Jin</a>
+            · © {{ year }}</span
+          >
+          <span
+            v-if="commit"
+            class="version"
+            :aria-label="'Version ' + commit.slice(0, 7)"
+            :title="'Version ' + commit"
+            >{{ commit.slice(0, 7) }}</span
+          >
+        </p>
+      </footer>
     </main>
   </div>
 </template>
