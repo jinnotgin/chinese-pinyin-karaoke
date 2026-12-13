@@ -2,14 +2,19 @@ import { openDB } from 'idb'
 import type { Artist, Discovery } from './search'
 import { simplify } from './chinese'
 import seeds from '../catalog/artists.json'
-import type { Song } from './catalog'
+import { read, type Song } from './catalog'
 
 const storage = Promise.resolve()
   .then(() =>
-    openDB('pinyin-k-metadata', 1, {
-      upgrade(db) {
-        db.createObjectStore('artists')
-        db.createObjectStore('albums')
+    openDB('pinyin-k-metadata', 2, {
+      upgrade(db, oldVersion) {
+        if (oldVersion < 1) {
+          db.createObjectStore('artists')
+          db.createObjectStore('albums')
+        }
+        db.createObjectStore('covers')
+        // Keep eviction scans and access updates independent of image bytes.
+        db.createObjectStore('coverUsage')
       },
     }),
   )
@@ -178,14 +183,19 @@ export function matchGroup(releases: Release[], artist: string, album: string) {
   return matches.size === 1 ? [...matches][0] : null
 }
 const albums = new Map<string, string | null>()
+function albumKey({ artistName, albumName }: Song) {
+  if (!albumName?.trim() || !artistName.trim()) return null
+  return JSON.stringify([normalize(artistName), normalize(albumName)])
+}
+
 export async function coverGroup(song: Song, signal: AbortSignal) {
   if (groups[song.id]) return groups[song.id]
   const { artistName, albumName } = song
-  if (!albumName?.trim() || !artistName.trim()) return null
-  const key = JSON.stringify([normalize(artistName), normalize(albumName)])
+  const key = albumKey(song)
+  if (!key || !albumName) return null
   const db = await storage
   const cached = await db?.get('albums', key).catch(() => undefined)
-  if (cached?.expires > Date.now()) return cached.group
+  if (!navigator.onLine || cached?.expires > Date.now()) return cached?.group
   // Check again inside the queue so simultaneous instances share the result.
   if (albums.has(key)) return albums.get(key)
   const query =
@@ -207,4 +217,153 @@ export async function coverGroup(song: Song, signal: AbortSignal) {
     )
     .catch(() => {})
   return group
+}
+
+type CoverUsage = { group: string; size: number; lastAccessed: number }
+const coverLimit = 50 * 1024 * 1024
+const downloads = new Map<string, Promise<Blob | string>>()
+
+async function cachedCover(group: string): Promise<Blob | undefined> {
+  const db = await storage
+  if (!db) return
+  const tx = db.transaction(['covers', 'coverUsage'], 'readwrite')
+  try {
+    const image: Blob | undefined = await tx.objectStore('covers').get(group)
+    if (image)
+      await tx
+        .objectStore('coverUsage')
+        .put({ group, size: image.size, lastAccessed: Date.now() }, group)
+    return image
+  } finally {
+    await tx.done
+  }
+}
+
+// Resolve current favourites only under storage pressure, without network lookups.
+async function favoriteGroups(
+  lookup: (key: string) => Promise<string | undefined>,
+) {
+  const ids = new Set(read<number[]>('favorites', []))
+  const protectedGroups = new Set<string>()
+  const keys = new Set<string>()
+  for (const id of ids) if (groups[id]) protectedGroups.add(groups[id])
+  for (const song of read<Song[]>('recent', [])) {
+    if (!ids.has(song.id) || groups[song.id]) continue
+    const key = albumKey(song)
+    if (key) keys.add(key)
+  }
+  for (const group of await Promise.all(Array.from(keys, lookup)))
+    if (group) protectedGroups.add(group)
+  return protectedGroups
+}
+
+// A null result leaves the cache intact and displays the new image only.
+export function coverEvictions(
+  entries: CoverUsage[],
+  favorites: Set<string>,
+  incoming: string,
+  bytesNeeded: number,
+) {
+  const removals: string[] = []
+  entries.sort(
+    (a, b) =>
+      Number(favorites.has(a.group)) - Number(favorites.has(b.group)) ||
+      a.lastAccessed - b.lastAccessed,
+  )
+  for (const entry of entries) {
+    if (favorites.has(entry.group) && !favorites.has(incoming)) return null
+    removals.push(entry.group)
+    bytesNeeded -= entry.size
+    if (bytesNeeded <= 0) return removals
+  }
+  return null
+}
+
+async function saveCover(group: string, image: Blob) {
+  const db = await storage
+  if (!db || image.size > coverLimit) return
+  const tx = db.transaction(['covers', 'coverUsage', 'albums'], 'readwrite')
+  const covers = tx.objectStore('covers')
+  const usage = tx.objectStore('coverUsage')
+  try {
+    const entries: CoverUsage[] = (await usage.getAll()).filter(
+      (entry) => entry.group !== group,
+    )
+    const total = entries.reduce((sum, entry) => sum + entry.size, image.size)
+    if (total > coverLimit) {
+      const favorites = await favoriteGroups(
+        async (key) => (await tx.objectStore('albums').get(key))?.group,
+      )
+      const removals = coverEvictions(
+        entries,
+        favorites,
+        group,
+        total - coverLimit,
+      )
+      if (!removals) return
+      await Promise.all(
+        removals.flatMap((key) => [covers.delete(key), usage.delete(key)]),
+      )
+    }
+    await Promise.all([
+      covers.put(image, group),
+      usage.put({ group, size: image.size, lastAccessed: Date.now() }, group),
+    ])
+  } finally {
+    await tx.done
+  }
+}
+
+async function compressCover(image: Blob) {
+  const bitmap = await createImageBitmap(image)
+  try {
+    if (image.type === 'image/webp') return image
+    const canvas = document.createElement('canvas')
+    canvas.width = bitmap.width
+    canvas.height = bitmap.height
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return image
+    ctx.drawImage(bitmap, 0, 0)
+    const webp = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve, 'image/webp', 0.85),
+    )
+    return webp?.type === 'image/webp' &&
+      webp.size > 0 &&
+      webp.size < image.size
+      ? webp
+      : image
+  } catch {
+    return image
+  } finally {
+    bitmap.close()
+  }
+}
+
+async function loadCover(group: string) {
+  const cached = await cachedCover(group).catch(() => undefined)
+  if (cached) return cached
+  if (!navigator.onLine) throw Error('Offline')
+  const url =
+    'https://coverartarchive.org/release-group/' + group + '/front-250'
+  const response = await fetch(url, {
+    referrerPolicy: 'no-referrer',
+    signal: AbortSignal.timeout(12000),
+  }).catch(() => null)
+  // A redirect may allow an ordinary image but block cross-origin fetch.
+  if (!response) return url
+  if (!response.ok) throw Error('Cover unavailable')
+  const image = await response.blob()
+  if (!image.size || !image.type.startsWith('image/')) return url
+  const thumbnail = await compressCover(image)
+  await saveCover(group, thumbnail).catch(() => {})
+  return thumbnail
+}
+
+export function coverImage(group: string) {
+  let pending = downloads.get(group)
+  if (!pending) {
+    pending = loadCover(group).finally(() => downloads.delete(group))
+    downloads.set(group, pending)
+  }
+  return pending
 }

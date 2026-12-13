@@ -5,7 +5,7 @@ import {
   discoveredTitles,
   rankVersions,
 } from './search'
-import { matchGroup } from './musicbrainz'
+import { coverEvictions, matchGroup } from './musicbrainz'
 
 it.each([
   'long juan Feng jay Chou',
@@ -109,4 +109,22 @@ it('ships unique song keys and usable recording links', () => {
   expect(
     links.every((row) => row.known!.duration > 0 && row.known!.id > 0),
   ).toBe(true)
+})
+
+it('evicts non-favourites first and only displaces favourites for another favourite', () => {
+  const entries = [
+    { group: 'saved', size: 5, lastAccessed: 1 },
+    { group: 'recent', size: 4, lastAccessed: 3 },
+    { group: 'older', size: 3, lastAccessed: 2 },
+  ]
+  const favorites = new Set(['saved', 'new favorite'])
+  expect(coverEvictions([...entries], favorites, 'search', 3)).toEqual([
+    'older',
+  ])
+  expect(coverEvictions([...entries], favorites, 'search', 8)).toBeNull()
+  expect(coverEvictions([...entries], favorites, 'new favorite', 8)).toEqual([
+    'older',
+    'recent',
+    'saved',
+  ])
 })

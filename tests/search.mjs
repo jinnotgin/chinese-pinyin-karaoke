@@ -81,7 +81,10 @@ try {
   await page.route('https://coverartarchive.org/**', (route) =>
     route.request().url().includes('/48ec5f95')
       ? route.fulfill({ status: 404 })
-      : route.fulfill({ path: 'public/icon-192.png' }),
+      : route.fulfill({
+          path: 'public/icon-192.png',
+          headers: { 'Access-Control-Allow-Origin': '*' },
+        }),
   )
   const url = 'http://127.0.0.1:4184/'
   await page.goto(url)
@@ -130,8 +133,15 @@ try {
   assert.equal(lyrics.length, count + 1)
   await page.goto(url + '?recent')
   await page.locator('.track img:visible').waitFor()
+  const cover = page.locator('.track img[src^="blob:"]:visible')
+  const onlineSrc = await cover.getAttribute('src')
   await context.setOffline(true)
-  await page.locator('.track .art svg:visible').waitFor()
+  await page.waitForFunction((src) => {
+    const img = document.querySelector('.track img')
+    return (
+      img?.src.startsWith('blob:') && img.src !== src && img.naturalWidth > 0
+    )
+  }, onlineSrc)
   for (let i = 1; i < mb.length; i++) assert.ok(mb[i][1] - mb[i - 1][1] >= 1000)
   await context.setOffline(false)
   await page.goto(url + '?q=unknownartist')

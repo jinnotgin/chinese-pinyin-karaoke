@@ -68,16 +68,20 @@ export function save(key: string, value: unknown) {
     return false
   }
 }
-const db = openDB('pinyin-k', 1, {
-  upgrade(db) {
-    db.createObjectStore('tracks')
-  },
-})
+let tracksDB: ReturnType<typeof openDB> | undefined
+function tracks() {
+  return (tracksDB ??= openDB('pinyin-k', 1, {
+    upgrade(db) {
+      db.createObjectStore('tracks')
+    },
+  }))
+}
 export const cached = (id: number): Promise<Song | undefined> =>
-  db.then((d) => d.get('tracks', id))
+  tracks().then((d) => d.get('tracks', id))
 export const cache = (song: Song) =>
-  db.then((d) => d.put('tracks', song, song.id))
-export const remove = (id: number) => db.then((d) => d.delete('tracks', id))
+  tracks().then((d) => d.put('tracks', song, song.id))
+export const remove = (id: number) =>
+  tracks().then((d) => d.delete('tracks', id))
 export async function api(path: string, signal: AbortSignal) {
   const res = await fetch('https://lrclib.net/api/' + path, {
     signal: AbortSignal.any([signal, AbortSignal.timeout(14000)]),

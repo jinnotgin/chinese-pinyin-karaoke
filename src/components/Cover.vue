@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { picks, type Song } from '../catalog'
 import { onMounted, onUnmounted, ref, watch } from 'vue'
-import { coverGroup } from '../musicbrainz'
+import { coverGroup, coverImage } from '../musicbrainz'
 const { id, song } = defineProps<{ id: number; song?: Song }>()
 const element = ref<HTMLElement>()
 const visible = ref(false)
@@ -27,15 +27,17 @@ onUnmounted(() => {
 watch([() => song, visible, online], ([item, show, connected], _, cleanup) => {
   loaded.value = false
   src.value = ''
-  if (!show || !connected || !item?.id) return
+  if (!show || !item?.id) return
   const controller = new AbortController()
   const timer = setTimeout(async () => {
     const group = await coverGroup(item, controller.signal).catch(() => null)
-    if (group && !controller.signal.aborted)
-      src.value =
-        'https://coverartarchive.org/release-group/' + group + '/front-250'
-  }, 450)
+    if (!group || controller.signal.aborted) return
+    const image = await coverImage(group).catch(() => null)
+    if (!image || controller.signal.aborted) return
+    src.value = typeof image === 'string' ? image : URL.createObjectURL(image)
+  }, connected ? 450 : 0)
   cleanup(() => {
+    if (src.value.startsWith('blob:')) URL.revokeObjectURL(src.value)
     clearTimeout(timer)
     controller.abort()
   })

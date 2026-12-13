@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { statSync } from 'node:fs'
 import { chromium } from 'playwright'
 import { preview } from 'vite'
 const server = await preview({
@@ -18,14 +19,22 @@ try {
   const errors = []
   page.on('pageerror', (err) => errors.push(err.message))
   const song = {
-    id: 777,
+    id: 12486578, // Known release group for the offline artwork check.
     trackName: 'Test track',
     artistName: '測試歌手',
     duration: 45,
     syncedLyrics:
       '[00:00.00]女孩！ oh\n[00:00.60]音樂 yeah\n[00:05.00]曾经有那一刻 回头竟然认不得\n[00:07.00]的地方和那些 走过的 yeah\n[00:08.00]曾经有那一刻回头竟然认不得\n[00:09.00]我把钱还给你',
   }
-  await page.route('https://coverartarchive.org/**', (route) => route.abort())
+  let downloads = 0
+  await page.route('https://coverartarchive.org/**', (route) => {
+    if (!route.request().url().includes('/277e7c44')) return route.abort()
+    downloads++
+    return route.fulfill({
+      path: 'public/icon-192.png',
+      headers: { 'Access-Control-Allow-Origin': '*' },
+    })
+  })
   await page.route('https://lrclib.net/api/**', (route) =>
     route.fulfill({
       json: route.request().url().includes('search?')
@@ -233,8 +242,18 @@ try {
   await page.locator('.active').getByText('乐').waitFor()
   await syncTip.waitFor()
   await musicTip.click()
+  const artwork = page.locator('.head img[src^="blob:"]:visible')
+  await artwork.waitFor()
   await context.setOffline(true)
   await page.reload()
+  await artwork.waitFor()
+  assert.equal(downloads, 1)
+  const savedCover = await artwork.evaluate(async (img) => {
+    const blob = await (await fetch(img.src)).blob()
+    return { type: blob.type, size: blob.size }
+  })
+  assert.equal(savedCover.type, 'image/webp')
+  assert.ok(savedCover.size < statSync('public/icon-192.png').size)
   await page.getByText('nu', { exact: true }).waitFor()
   await page.getByText('huan', { exact: true }).waitFor()
   await checkAlignment()
