@@ -4,7 +4,6 @@ import {
   ArrowLeft,
   ChevronDown,
   Heart,
-  Timer,
   Settings,
   Play,
   Pause,
@@ -26,7 +25,6 @@ import {
   lyricPhrases,
   timeline,
   current,
-  lrcFile,
   pronunciation,
   type Token,
 } from '../lyrics'
@@ -39,8 +37,7 @@ const { song, favorite, notice, hiddenPage, fetching } = defineProps<{
 }>()
 const emit = defineEmits(['back', 'favorite', 'settings', 'version'])
 const choosing = ref(false)
-const settings = ref<HTMLDialogElement>(),
-  edit = ref<HTMLDialogElement>(),
+const edit = ref<HTMLDialogElement>(),
   scroll = ref<HTMLElement>()
 watch(
   () => hiddenPage,
@@ -48,78 +45,20 @@ watch(
     if (!hidden) nextTick(reflow)
   },
 )
-const length = ref(read('duration:' + song.id, 0))
-const original = computed(() => timeline(song, length.value))
-const saved = ref(read<number[]>('timing:' + song.id, []))
-const custom = computed(
-  () =>
-    saved.value.length > 0 &&
-    saved.value.length === original.value.lines.length,
-)
-const track = computed(() => {
-  const t = original.value
-  if (!custom.value) return t
-  return {
-    ...t,
-    lines: t.lines.map((line, i) => ({ ...line, at: saved.value[i] })),
-  }
-})
-const marking = ref(false),
-  marks = ref<number[]>([])
-function startTiming() {
-  settings.value?.close()
-  editing.value = false
-  pause()
-  seek(0)
-  marks.value = []
-  marking.value = true
-}
-function stamp() {
-  if (!running.value) {
-    toggle()
-    return
-  }
-  if (position.value <= (marks.value.at(-1) ?? -1)) return
-  marks.value.push(position.value)
-  if (marks.value.length === track.value.lines.length) {
-    saved.value = marks.value
-    save('timing:' + song.id, saved.value)
-    marking.value = false
-  }
-}
-function resetTiming() {
-  saved.value = []
-  save('timing:' + song.id, [])
-}
-function download() {
-  const a = document.createElement('a')
-  a.href = URL.createObjectURL(
-    new Blob([lrcFile(track.value.lines)], {
-      type: 'text/plain;charset=utf-8',
-    }),
-  )
-  a.download = song.trackName + '.lrc'
-  a.click()
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000)
-}
+const track = computed(() => timeline(song))
 const position = ref(0),
   running = ref(false),
   detached = ref(false)
 const index = computed(() =>
-  marking.value
-    ? marks.value.length
-    : current(track.value.lines, position.value, prefs.value.lyricLead),
+  current(track.value.lines, position.value, prefs.value.lyricLead),
 )
 const phrases = ref<ReturnType<typeof lyricPhrases>[]>([]),
   loading = ref(true),
   warning = ref(''),
   status = ref('')
-const timingLabel = computed(() => {
-  if (fetching) return ''
-  if (marking.value) return 'Tap at each line start'
-  if (custom.value) return 'Your timing'
-  return track.value.exact ? '' : 'Estimated timing'
-})
+const timingLabel = computed(() =>
+  fetching || track.value.exact ? '' : 'Estimated timing',
+)
 const message = computed(() =>
   fetching
     ? 'Loading lyrics…'
@@ -166,10 +105,7 @@ function toggle() {
     pause()
     return
   }
-  if (position.value >= track.value.duration) {
-    seek(0)
-    marks.value = []
-  }
+  if (position.value >= track.value.duration) seek(0)
   follow()
   anchor = performance.now() - position.value * 1000
   running.value = true
@@ -216,15 +152,6 @@ watch(
   { flush: 'post' },
 )
 watch(prefs, () => nextTick(() => center(false)), { deep: true })
-function changeLength(e: Event) {
-  const n = (e.target as HTMLInputElement).valueAsNumber
-  if (n >= 1 && Number.isFinite(n)) {
-    resetTiming()
-    length.value = n
-    save('duration:' + song.id, n)
-    seek(position.value)
-  }
-}
 function select(i: number, j: number, t: Token) {
   if (!editing.value || !t.py) return
   key.value = i + '-' + j
@@ -240,7 +167,7 @@ function correct(reset = false) {
   edit.value?.close()
 }
 function remember() {
-  if (fetching || marking.value) return
+  if (fetching) return
   save(
     'resume:' + song.id,
     position.value >= track.value.duration ? 0 : position.value,
@@ -303,13 +230,8 @@ onUnmounted(() => {
   window.removeEventListener('resize', reflow)
   document.removeEventListener('visibilitychange', wake)
 })
-function cancelTiming() {
-  marking.value = false
-  pause()
-}
 function restart() {
   seek(0)
-  marks.value = []
 }
 function toggleVersions() {
   if (choosing.value) {
@@ -318,10 +240,6 @@ function toggleVersions() {
   }
   pause()
   choosing.value = true
-}
-function openTiming() {
-  choosing.value = false
-  settings.value?.showModal()
 }
 function goBack() {
   choosing.value = false
@@ -357,7 +275,7 @@ function toggleEditing() {
         v-else-if="song.id"
         class="song-trigger"
         :class="{ open: choosing }"
-        :disabled="fetching || marking"
+        :disabled="fetching"
         aria-haspopup="dialog"
         :aria-expanded="choosing"
         :aria-label="
@@ -401,14 +319,6 @@ function toggleEditing() {
         />
       </button>
 
-      <button
-        class="icon"
-        :disabled="fetching"
-        aria-label="Song timing"
-        @click="openTiming"
-      >
-        <Timer />
-      </button>
       <button
         class="icon"
         :disabled="fetching"
@@ -478,7 +388,7 @@ function toggleEditing() {
         :aria-current="i === index ? 'true' : undefined"
         :key="i"
         :class="{ active: i === index, past: i < index }"
-        @click="!editing && !marking && sync(line.at)"
+        @click="!editing && sync(line.at)"
       >
         <template v-if="phrases[i] && line.text">
           <span
@@ -490,7 +400,10 @@ function toggleEditing() {
               v-for="t in phrase"
               :key="t.index"
               class="part"
-              :class="{ editable: editing && t.py }"
+              :class="{
+                editable: editing && t.py,
+                paired: t.py && prefs.layout === 'both',
+              }"
               @click="select(i, t.index, t)"
             >
               <b v-if="t.py && prefs.layout !== 'han'">{{
@@ -506,17 +419,7 @@ function toggleEditing() {
       </button>
     </div>
     <div class="deck" :inert="fetching">
-      <div class="tools marking" v-if="marking">
-        <button class="soft" @click="cancelTiming">Cancel</button
-        ><button class="primary" @click="stamp">
-          {{
-            running
-              ? 'Mark line ' + (marks.length + 1) + ' / ' + track.lines.length
-              : 'Start clock'
-          }}
-        </button>
-      </div>
-      <div class="tools" v-else-if="!fetching">
+      <div class="tools" v-if="!fetching">
         <button v-if="editing" class="soft" @click="editing = false">
           <Check /> Done editing
         </button>
@@ -541,7 +444,6 @@ function toggleEditing() {
       <input
         type="range"
         min="0"
-        :disabled="marking"
         step=".01"
         :max="track.duration"
         :value="position"
@@ -570,7 +472,7 @@ function toggleEditing() {
         </button>
         <button @click="seek(position + 0.5)"><Redo2 />+0.5s</button>
         <button
-          :disabled="marking || !phrases.length"
+          :disabled="!phrases.length"
           aria-label="Edit pronunciation"
           :class="{ green: editing }"
           @click="toggleEditing"
@@ -579,38 +481,6 @@ function toggleEditing() {
         </button>
       </div>
     </div>
-    <dialog ref="settings" @click.self="settings?.close()">
-      <section>
-        <div class="row">
-          <h2>Song timing</h2>
-          <button class="icon" aria-label="Close" @click="settings?.close()">
-            <X />
-          </button>
-        </div>
-        <p>
-          {{
-            custom
-              ? 'Using your saved timing.'
-              : track.exact
-                ? 'Using timestamps from the recording.'
-                : 'Timing is estimated from the song duration.'
-          }}
-        </p>
-        <label v-if="!track.exact && !marking"
-          >Duration (seconds)<input
-            type="number"
-            min="1"
-            :value="track.duration"
-            @change="changeLength"
-        /></label>
-        <div class="tabs" v-if="!marking">
-          <button @click="startTiming">Tap to time</button>
-          <button @click="download">Export LRC</button>
-          <button v-if="custom" @click="resetTiming">Reset timing</button>
-        </div>
-        <button class="primary full" @click="settings?.close()">Done</button>
-      </section>
-    </dialog>
     <dialog ref="edit" @click.self="edit?.close()">
       <section>
         <div class="row">
@@ -843,7 +713,7 @@ function toggleEditing() {
   font-size: var(--size);
   font-weight: 400;
   font-synthesis: none;
-  column-gap: 0.32em;
+  column-gap: 0.55em;
   color: #c2bdd0;
   white-space: pre-wrap;
   transition: color 0.25s;
@@ -859,6 +729,9 @@ function toggleEditing() {
   align-items: center;
   min-width: 0.32em;
   gap: 4px;
+}
+.part.paired {
+  min-width: 1.28em;
 }
 .lyrics b {
   font-size: 0.68em;
@@ -973,17 +846,9 @@ label input[type='range'] {
     gap: 12px;
     padding: 3px 12px max(3px, env(safe-area-inset-bottom));
   }
-  .deck .tools:not(.marking),
+  .deck .tools,
   .mode:not(.warning),
   .times {
-    display: none;
-  }
-  .deck .tools {
-    gap: 2px;
-    flex-wrap: nowrap;
-    margin-bottom: 0;
-  }
-  .deck:has(.tools .primary) input {
     display: none;
   }
   .transport {

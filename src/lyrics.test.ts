@@ -70,14 +70,6 @@ it('limits early cues on fast lines and respects breaks and shared timestamps', 
 })
 it('weights untimed lines by length', () =>
   expect(estimate('你好\n\n你好吗呀', 60)[1].at).toBe(20))
-it('round trips custom timing across a minute boundary', async () => {
-  const { lrcFile } = await import('./lyrics')
-  const lines = [
-    { at: 59.99, text: 'A' },
-    { at: 63.45, text: 'B' },
-  ]
-  expect(parseLrc(lrcFile(lines))).toEqual(lines)
-})
 
 it('simplifies Taiwanese lyric pronouns while preserving original characters', () => {
   const [line] = convert(['妳與牠'])

@@ -65,11 +65,11 @@ export function lyricsMeta(song: Pick<Song, 'syncedLyrics' | 'plainLyrics'>) {
     .filter(Boolean).length
   return { timed: false, startsAt: null as number | null, lines }
 }
-export function timeline(song: Song, length?: number) {
+export function timeline(song: Song) {
   const synced = parseLrc(song.syncedLyrics || '')
   const exact = synced.some((l) => l.text)
   const duration =
-    length || Math.max(song.duration || 0, (synced.at(-1)?.at ?? -4) + 4) || 180
+    Math.max(song.duration || 0, (synced.at(-1)?.at ?? -4) + 4) || 180
   return {
     duration,
     exact,
@@ -104,23 +104,4 @@ export function pronunciation(py: string, mode: string) {
     return bare + (tone >= 0 ? tone + 1 : '')
   }
   return bare
-}
-
-export function lrcFile(lines: Line[]) {
-  return lines
-    .map(({ at, text }) => {
-      const cs = Math.round(at * 100)
-      const two = (n: number) => String(n).padStart(2, '0')
-      return (
-        '[' +
-        two(Math.floor(cs / 6000)) +
-        ':' +
-        two(Math.floor(cs / 100) % 60) +
-        '.' +
-        two(cs % 100) +
-        ']' +
-        text
-      )
-    })
-    .join('\n')
 }
