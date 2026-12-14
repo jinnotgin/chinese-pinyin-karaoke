@@ -485,19 +485,19 @@ route()
       <footer>
         <p class="credits">
           <span>
-            Lyrics by
+            Lyrics from
             <a href="https://lrclib.net/" target="_blank" rel="noopener"
               >LRCLIB</a
             >
           </span>
           <span>
-            Song data by
+            Song data from
             <a href="https://musicbrainz.org/" target="_blank" rel="noopener"
               >MusicBrainz</a
             >
           </span>
           <span>
-            Album art by
+            Artwork from
             <a href="https://coverartarchive.org/" target="_blank" rel="noopener"
               >Cover Art Archive</a
             >
