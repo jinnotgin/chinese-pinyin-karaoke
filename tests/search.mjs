@@ -84,6 +84,9 @@ try {
     ['long juan Feng jay Chou', '龙卷风'],
     ['lonjuanfeng', '龙卷风'],
     ['Wu ding', '屋顶'],
+    ['Charlene Choi 小酒窝', '林俊杰、蔡卓妍'],
+    ['Jolin Tsai 今天你要嫁给我', '陶喆、蔡依林'],
+    ['大颖 在加纳共和国离婚', '菲道尔、大颖'],
     ['Jj Lin', '江南'],
   ]) {
     await field.fill(q)

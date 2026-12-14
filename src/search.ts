@@ -3,6 +3,7 @@ import { simplify } from './chinese'
 import type { Song } from './catalog'
 import artists from '../catalog/artists.json'
 import selections from '../catalog/songs.txt?raw'
+import duets from '../catalog/duets.txt?raw'
 import matches from '../catalog/matches.json'
 import links from '../catalog/picks.json'
 
@@ -27,6 +28,7 @@ export type Title = {
   lengths: number[]
   aliases: string[]
   forms: string[]
+  credit?: string
   known?: Song
 }
 export type Suggestion = Song | Title
@@ -113,10 +115,40 @@ for (const line of selections.trim().split('\n')) {
   }
   catalogue.set(key, artist)
 }
+const guests = new Map(
+  duets
+    .trim()
+    .split('\n')
+    .map((line) => {
+      const [name, title, guest, alias] = line.trim().split('|')
+      return [compact(name) + ':' + compact(title), { guest, alias }]
+    }),
+)
+// Saved songs without a catalogue key can still use the artist's own aliases.
+const soloAliases = new Map<string, string[]>()
 export const starter = [...catalogue.values()].flatMap((artist) => {
   const rows = index(artist, artist.titles)
   const name = simplify(artist.name)
+  const artistKey = compact(artist.name)
+  const aliases = rows[0]?.aliases ?? []
+  for (const alias of aliases) soloAliases.set(alias, aliases)
   for (const row of rows) {
+    const duet = guests.get(artistKey + ':' + compact(row.trackName))
+    if (duet) {
+      const { guest, alias } = duet
+      row.credit = artist.name + '、' + guest
+      row.aliases = [
+        ...new Set([
+          ...row.aliases,
+          ...forms(guest),
+          compact(alias),
+          compact(row.credit),
+          compact(guest + artist.name),
+          compact(artist.aliases[0] + alias),
+          compact(alias + artist.aliases[0]),
+        ]),
+      ]
+    }
     // Saved choices from before this artist had a MusicBrainz snapshot.
     const title = simplify(row.trackName)
     const match = recordings[name + ' ' + title]
@@ -214,8 +246,10 @@ function score(
   }
   return best
 }
-const normalizeQuery = (query: string) =>
-  compact(query).replace(/([a-z])[1-5]/g, '$1')
+// Keep digits in artist names (By2) and titles (520) when stripping pinyin tones.
+function normalizeQuery(query: string) {
+  return compact(query).replace(/([aeioungrv])[1-5](?![0-9])/g, '$1')
+}
 export function lookupCatalog(query: string, extra: Title[] = []) {
   const q = normalizeQuery(query)
   if (!q) return []
@@ -290,7 +324,8 @@ export function matchesSaved(query: string, s: Song) {
     const artist = compact(s.artistName)
     const aliases =
       known?.aliases ??
-      starter.find((t) => t.aliases.includes(artist))?.aliases ??
+      starter.find((t) => t.credit && sameSong(t, s))?.aliases ??
+      soloAliases.get(artist) ??
       []
     row = {
       aliases: [...new Set([...forms(s.artistName), ...aliases])],

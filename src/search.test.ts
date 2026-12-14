@@ -9,6 +9,7 @@ import {
   rankVersions,
 } from './search'
 import artists from '../catalog/artists.json'
+import duets from '../catalog/duets.txt?raw'
 import { coverEvictions, matchGroup } from './musicbrainz'
 
 it.each([
@@ -198,4 +199,53 @@ it('filters saved songs by fuzzy artist and title forms', () => {
   ])
     expect(matchesSaved(q, song), q).toBe(true)
   expect(matchesSaved('unrelated', song)).toBe(false)
+})
+
+it.each([
+  ['蔡卓妍 小酒窝', '林俊傑', '小酒窝'],
+  ['Charlene Choi xiao jiu wo', '林俊傑', '小酒窝'],
+  ['今天你要嫁給我 Jolin Tsai', '陶喆', '今天你要嫁给我'],
+  ['大穎 在加納共和國離婚', '菲道尔', '在加纳共和国离婚'],
+  ['Cole先生 海屿你', '马也_Crabbit', '海屿你'],
+  ['By2 有点甜', '汪苏泷', '有点甜'],
+  ['萧秉治 520', '萧秉治', '520'],
+  ['Mayday 任性', '五月天', '任性'],
+  ['LBI 跳楼机', 'LBI利比', '跳楼机'],
+])('finds the intended recording for %s', (query, artist, title) => {
+  const first = lookupCatalog(query)[0]
+  expect(first.artistName).toBe(artist)
+  expect(compact(first.trackName)).toBe(title)
+})
+
+it('searches saved duets by either artist without affecting solo songs', () => {
+  const duet = lookupCatalog('小酒窝 JJ Lin')[0]
+  expect(duet.credit).toBe('林俊傑、蔡卓妍')
+  const song = {
+    id: -1,
+    duration: 230,
+    trackName: '小酒窝',
+    artistName: 'JJ Lin',
+  }
+  expect(matchesSaved('Charlene Choi', song)).toBe(true)
+  expect(matchesSaved('蔡卓妍', { ...song, trackName: '江南' })).toBe(false)
+  expect(lookupCatalog('蔡卓妍').some((t) => t.trackName === '江南')).toBe(
+    false,
+  )
+})
+
+it('applies every duet credit to exactly one catalogue entry', () => {
+  const lines = duets.trim().split('\n')
+  const credited = starter.filter((row) => row.credit)
+  expect(credited).toHaveLength(lines.length)
+  for (const line of lines) {
+    const [artist, title, guest, alias] = line.split('|')
+    const row = credited.find(
+      (t) =>
+        compact(t.artistName) === compact(artist) &&
+        compact(t.trackName) === compact(title),
+    )
+    expect(row?.aliases, line).toEqual(
+      expect.arrayContaining([compact(guest), compact(alias)]),
+    )
+  }
 })

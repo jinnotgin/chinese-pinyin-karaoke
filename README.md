@@ -23,7 +23,7 @@ Open Settings from Home or the player to change colours, character script, pinyi
 
 ## Search and covers
 
-Try `long juan Feng jay Chou`, `lonjuanfeng`, `ljf`, `Wu ding` or `Jj Lin`. The local catalogue combines [MusicBrainz artist snapshots](catalog/artists.json) with a curated selection across 206 artists. It normalizes Simplified and Traditional Chinese and accepts pinyin with spaces, tone marks or tone numbers. Typo matching allows one edit from five characters and two from nine. Short queries, homophones and characters with several readings can produce ambiguous results.
+Try `long juan Feng jay Chou`, `lonjuanfeng`, `ljf`, `Wu ding` or `Jj Lin`. The local catalogue combines [MusicBrainz artist snapshots](catalog/artists.json) with a curated selection of Mandopop, soundtrack songs and karaoke favourites. Search duets by either singer, for example `蔡卓妍 小酒窝` or `Jolin Tsai 今天你要嫁给我`. It normalizes Simplified and Traditional Chinese and accepts pinyin with spaces, tone marks or tone numbers. Typo matching allows one edit from five characters and two from nine. Short queries, homophones and characters with several readings can produce ambiguous results.
 
 - Tap a song to open it. Pinyin K checks for a saved version, then a bundled LRCLIB recording ID. For unmapped titles it searches by title and artist, then tries simpler queries and alternate script. Only an exact normalized title and artist or alias can open automatically. Synced lyrics and close durations rank higher. Uncertain matches are offered for manual selection.
 - Use **Song timing → Change version** in the player to switch recordings. Successful choices and lyrics stay on this device. If the request fails you can close the dialog and keep singing. Offline search offers saved recordings.
@@ -33,7 +33,9 @@ Try `long juan Feng jay Chou`, `lonjuanfeng`, `ljf`, `Wu ding` or `Jj Lin`. The 
 
 ### Refreshing the starter catalogue
 
-Each line in `catalog/songs.txt` contains an artist, an alias and a space-separated selection of titles separated into fields with pipes. Run `npm run catalog:match` to look up new selections. The script stores only recording IDs and rounded durations for synced exact matches. A null entry leaves resolution to live search. Remove an entry to recheck it. Review matches before committing, since releases and timing can differ.
+Each line in `catalog/songs.txt` contains an artist, an alias and a space-separated selection of titles separated into fields with pipes. For a duet, add a line to [catalog/duets.txt](catalog/duets.txt) using `primary artist|title|second artist|second artist alias`. The primary artist and title must already exist in the catalogue. The credit is specific to that song and keeps the original catalogue key for saved choices.
+
+Run `npm run catalog:match` to look up new selections. The script stores only recording IDs and rounded durations for synced exact matches. A null entry leaves resolution to live search. Remove an entry to recheck it. Review matches before committing, since releases and timing can differ.
 
 The static build uses checked-in title and duration snapshots. To update them, edit `catalog/artists.json` (MusicBrainz artist ID, name, English name, optional aliases) and run `npm run catalog:refresh` from the project root. To refresh just one or two artists, pass their registered names, aliases or IDs, for example `npm run catalog:refresh -- 陶喆 "Hebe Tien"`. Requests run one at a time with a five-second pause and exponential backoff on transient failures.
 

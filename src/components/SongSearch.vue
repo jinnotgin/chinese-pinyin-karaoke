@@ -28,7 +28,8 @@ onUnmounted(() => document.removeEventListener('pointerdown', dismiss))
 const open = ref(!!query.value.trim())
 const visible = computed(() => open.value && !!query.value.trim())
 const selected = ref(-1)
-const results = shallowRef<Suggestion[]>([])
+type Result = Suggestion & { credit?: string }
+const results = shallowRef<Result[]>([])
 const extra = discoveries().then(async (artists) => {
   if (!artists.length) return []
   const { discoveredTitles } = await import('../search')
@@ -109,7 +110,7 @@ watch(
         await Promise.all([import('../search'), extra])
       if (signal.aborted) return
       const rows = lookupCatalog(q, artists)
-      const local: Suggestion[] = []
+      const local: Result[] = []
       for (const row of rows) {
         const chosen =
           choices[row.key] ??
@@ -124,7 +125,8 @@ watch(
               sameSong(row, s),
           )
         const song = saved ?? (online && row.known)
-        if (song) local.push({ ...song, catalogKey: row.key })
+        if (song)
+          local.push({ ...song, catalogKey: row.key, credit: row.credit })
         else if (online) local.push(row)
       }
       const other = [...props.recent, ...(online ? picks : [])].filter(
@@ -283,7 +285,9 @@ function clear() {
             <Cover :id="s.id ?? i + 1" :song="s.id === null ? undefined : s" />
             <span class="title"
               >{{ display(s.trackName)
-              }}<small>{{ display(s.artistName) }}</small></span
+              }}<small>{{
+                display(('credit' in s && s.credit) || s.artistName)
+              }}</small></span
             >
             <small v-if="s.duration">{{ time(s.duration) }}</small>
           </div>
