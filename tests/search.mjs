@@ -109,6 +109,8 @@ try {
   await skeleton.waitFor({ state: 'detached' })
   assert.equal(await first.getAttribute('aria-selected'), 'true')
   assert.equal(await options.count(), localCount + 2)
+  assert.equal(await options.filter({ hasText: /Synced|Plain/ }).count(), 0)
+  assert.equal(await options.filter({ hasText: '4:00' }).count(), 2)
   assert.match(await first.innerText(), /告白气球/)
   assert.equal(await options.filter({ hasText: 'Sing and Play' }).count(), 0)
   assert.equal(

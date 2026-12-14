@@ -285,15 +285,7 @@ function clear() {
               >{{ display(s.trackName)
               }}<small>{{ display(s.artistName) }}</small></span
             >
-            <small>{{
-              s.id === null
-                ? ''
-                : (s.syncedLyrics || s.hasTiming
-                    ? 'Synced · '
-                    : s.plainLyrics
-                      ? 'Plain · '
-                      : '') + time(s.duration)
-            }}</small>
+            <small v-if="s.duration">{{ time(s.duration) }}</small>
           </div>
         </div>
         <button
