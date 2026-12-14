@@ -40,7 +40,7 @@ async function musicBrainz(kind: string, query: string) {
     const res = await fetch(
       'https://musicbrainz.org/ws/2/' + kind + '?' + params,
       {
-        headers: { 'User-Agent': 'PinyinK/1.0 (https://pinyink.pages.dev)' },
+        headers: { 'User-Agent': 'PinyinK/1.0 (https://pinyink.itsjin.com)' },
         signal: AbortSignal.timeout(10000),
       },
     )

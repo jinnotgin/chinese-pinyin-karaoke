@@ -47,4 +47,4 @@ OpenCC creates a simplified copy for line-level pronunciation with pinyin-pro. T
 
 ## Production
 
-Cloudflare Pages builds `main` automatically at https://pinyink.pages.dev. For Firebase Hosting, run `npm run build` and then `npx firebase-tools deploy --only hosting` to publish the same build to both https://chinese-karaoke-lyrics.web.app and https://pinyink.web.app. Each origin has its own offline library and settings.
+Cloudflare Pages builds `main` automatically at https://pinyink.itsjin.com. For Firebase Hosting, run `npm run build` and then `npx firebase-tools deploy --only hosting` to publish the same build to both https://chinese-karaoke-lyrics.web.app and https://pinyink.web.app. Each origin has its own offline library and settings.
