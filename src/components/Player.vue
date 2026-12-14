@@ -37,7 +37,7 @@ const { song, favorite, notice, hiddenPage, fetching } = defineProps<{
   notice: string
   hiddenPage: boolean
 }>()
-defineEmits(['back', 'favorite', 'settings', 'version'])
+const emit = defineEmits(['back', 'favorite', 'settings', 'version'])
 const choosing = ref(false)
 const settings = ref<HTMLDialogElement>(),
   edit = ref<HTMLDialogElement>(),
@@ -311,9 +311,29 @@ function restart() {
   seek(0)
   marks.value = []
 }
-function changeVersion() {
+function toggleVersions() {
+  if (choosing.value) {
+    choosing.value = false
+    return
+  }
   pause()
   choosing.value = true
+}
+function openTiming() {
+  choosing.value = false
+  settings.value?.showModal()
+}
+function goBack() {
+  choosing.value = false
+  emit('back')
+}
+function openSettings() {
+  choosing.value = false
+  emit('settings')
+}
+function pickVersion(item: Song) {
+  choosing.value = false
+  emit('version', item)
 }
 function toggleEditing() {
   pause()
@@ -322,31 +342,50 @@ function toggleEditing() {
 </script>
 <template>
   <div class="player">
+    <div v-if="choosing" class="versions-backdrop" @click="choosing = false" />
     <div class="row head">
-      <button class="icon" aria-label="Go back" @click="$emit('back')">
+      <button class="icon" aria-label="Go back" @click="goBack">
         <ArrowLeft />
       </button>
-      <Cover :id="song.id" :song="song" allow-fetch />
-      <div
-        v-if="!song.trackName && fetching"
-        class="title placeholder"
-        aria-hidden="true"
+      <template v-if="!song.trackName && fetching">
+        <Cover :id="song.id" :song="song" allow-fetch />
+        <div class="title placeholder" aria-hidden="true">
+          <span></span><span></span>
+        </div>
+      </template>
+      <button
+        v-else-if="song.id"
+        class="song-trigger"
+        :class="{ open: choosing }"
+        :disabled="fetching || marking"
+        aria-haspopup="dialog"
+        :aria-expanded="choosing"
+        :aria-label="
+          display(song.trackName) +
+          ', ' +
+          display(song.artistName) +
+          ' — Change version'
+        "
+        title="Change version"
+        @click="toggleVersions"
       >
-        <span></span><span></span>
-      </div>
-      <div v-else class="title">
-        {{ display(song.trackName)
-        }}<small class="artist"
-          ><span>{{ display(song.artistName) }}</span>
-          <button
-            v-if="song.id"
-            :disabled="fetching || marking"
-            aria-haspopup="dialog"
-            @click="changeVersion"
-          >
-            Versions <ChevronDown />
-          </button>
-        </small>
+        <Cover :id="song.id" :song="song" allow-fetch />
+        <span class="title"
+          >{{ display(song.trackName)
+          }}<small>{{ display(song.artistName) }}</small></span
+        >
+        <ChevronDown
+          class="chevron"
+          :class="{ open: choosing }"
+          aria-hidden="true"
+        />
+      </button>
+      <div v-else class="song-trigger">
+        <Cover :id="song.id" :song="song" allow-fetch />
+        <span class="title"
+          >{{ display(song.trackName)
+          }}<small>{{ display(song.artistName) }}</small></span
+        >
       </div>
       <button
         v-if="song.id"
@@ -366,7 +405,7 @@ function toggleEditing() {
         class="icon"
         :disabled="fetching"
         aria-label="Song timing"
-        @click="settings?.showModal()"
+        @click="openTiming"
       >
         <Timer />
       </button>
@@ -374,10 +413,16 @@ function toggleEditing() {
         class="icon"
         :disabled="fetching"
         aria-label="Settings"
-        @click="$emit('settings')"
+        @click="openSettings"
       >
         <Settings />
       </button>
+      <Versions
+        v-if="choosing"
+        :song="song"
+        @close="choosing = false"
+        @select="pickVersion"
+      />
     </div>
     <div
       v-if="timingLabel || message || showMusicTip"
@@ -534,12 +579,6 @@ function toggleEditing() {
         </button>
       </div>
     </div>
-    <Versions
-      v-if="choosing"
-      :song="song"
-      @close="choosing = false"
-      @select="$emit('version', $event)"
-    />
     <dialog ref="settings" @click.self="settings?.close()">
       <section>
         <div class="row">
@@ -611,41 +650,71 @@ function toggleEditing() {
   width: min(100%, 760px);
   padding: 20px;
 }
+.head {
+  position: relative;
+  z-index: 3;
+}
+.versions-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 2;
+  background: #06031099;
+  backdrop-filter: blur(2px);
+}
 .head .art {
   width: 46px;
 }
-.artist {
+.song-trigger {
+  flex: 0 1 auto;
+  min-width: 0;
   display: flex;
   align-items: center;
-  gap: 6px;
-  margin-top: 0;
+  justify-content: flex-start;
+  text-align: left;
+  gap: 12px;
+  padding: 4px 8px 4px 4px;
+  margin: -4px auto -4px -4px;
+  border-radius: 14px;
 }
-.artist span {
+.song-trigger.open {
+  background: #ffffff12;
+}
+.song-trigger .title {
+  flex: 0 1 auto;
+}
+.song-trigger small {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.artist button {
-  min-height: 26px;
-  gap: 1px;
-  font-size: 12px;
+.song-trigger .chevron {
+  width: 16px;
+  height: 16px;
+  color: var(--dim);
+  margin-left: -4px;
+  transition:
+    transform 0.16s ease,
+    color 0.16s ease;
 }
-.artist svg {
-  width: 13px;
-  height: 13px;
+.song-trigger .chevron.open {
+  transform: rotate(180deg);
+  color: var(--accent);
+}
+@media (hover: hover) and (pointer: fine) {
+  button.song-trigger:enabled:hover {
+    background: #ffffff0e;
+    filter: none;
+  }
+}
+@media (max-width: 540px) {
+  .song-trigger {
+    gap: 8px;
+    padding: 3px 6px 3px 3px;
+    margin: -3px auto -3px -3px;
+  }
 }
 @media (max-width: 400px) {
   .head .icon {
     width: 38px;
-  }
-}
-@media (max-width: 365px) {
-  .artist {
-    flex-direction: column;
-    align-items: start;
-    gap: 0;
-  }
-  .artist span {
-    max-width: 100%;
   }
 }
 .placeholder span {

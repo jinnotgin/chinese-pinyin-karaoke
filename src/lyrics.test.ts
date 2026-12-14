@@ -1,5 +1,11 @@
 import { it, expect } from 'vitest'
-import { parseLrc, estimate, current, pronunciation } from './lyrics'
+import {
+  parseLrc,
+  estimate,
+  current,
+  pronunciation,
+  lyricsMeta,
+} from './lyrics'
 import { convert } from './pinyin'
 import dict from '@pinyin-pro/data/complete'
 it('preserves script, spaces and emoji while reading entire lines', () => {
@@ -77,4 +83,18 @@ it('simplifies Taiwanese lyric pronouns while preserving original characters', (
   const [line] = convert(['妳與牠'])
   expect(line.map((t) => t.cn).join('')).toBe('你与它')
   expect(line.map((t) => t.char).join('')).toBe('妳與牠')
+})
+
+it('summarizes start time and line count for timed and untimed lyrics', () => {
+  expect(
+    lyricsMeta({
+      syncedLyrics: '[00:00.00]\n[00:23.4]第一句\n[00:28.0]第二句',
+    }),
+  ).toEqual({ timed: true, startsAt: 23.4, lines: 2 })
+  expect(lyricsMeta({ plainLyrics: '第一句\n\n第二句\n第三句' })).toEqual({
+    timed: false,
+    startsAt: null,
+    lines: 3,
+  })
+  expect(lyricsMeta({})).toEqual({ timed: false, startsAt: null, lines: 0 })
 })

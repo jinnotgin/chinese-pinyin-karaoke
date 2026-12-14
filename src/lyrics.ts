@@ -55,6 +55,16 @@ export function estimate(plain: string, duration: number) {
     return { text, at }
   })
 }
+export function lyricsMeta(song: Pick<Song, 'syncedLyrics' | 'plainLyrics'>) {
+  const synced = parseLrc(song.syncedLyrics || '').filter((l) => l.text)
+  if (synced.length)
+    return { timed: true, startsAt: synced[0].at, lines: synced.length }
+  const lines = (song.plainLyrics || '')
+    .split(/\r?\n/)
+    .map((t) => t.trim())
+    .filter(Boolean).length
+  return { timed: false, startsAt: null as number | null, lines }
+}
 export function timeline(song: Song, length?: number) {
   const synced = parseLrc(song.syncedLyrics || '')
   const exact = synced.some((l) => l.text)
