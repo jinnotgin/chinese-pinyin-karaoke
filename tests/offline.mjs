@@ -35,10 +35,13 @@ try {
       headers: { 'Access-Control-Allow-Origin': '*' },
     })
   })
+  await page.route('https://itunes.apple.com/**', (r) =>
+    r.fulfill({ json: { results: [] } }),
+  )
   await page.route('https://lrclib.net/api/**', (route) =>
     route.fulfill({
       json: route.request().url().includes('search?')
-        ? [{ ...song, syncedLyrics: null }]
+        ? [{ ...song, syncedLyrics: null, hasSyncedLyrics: true }]
         : song,
     }),
   )

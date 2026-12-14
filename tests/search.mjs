@@ -28,6 +28,9 @@ try {
     syncedLyrics: '[00:00.00]女孩',
   }
   const delayed = Promise.withResolvers()
+  await page.route('https://itunes.apple.com/**', (r) =>
+    r.fulfill({ json: { results: [] } }),
+  )
   await page.route('https://lrclib.net/api/**', async (route) => {
     const q = new URL(route.request().url()).searchParams.get('q')
     if (q === '告白气') await delayed.promise

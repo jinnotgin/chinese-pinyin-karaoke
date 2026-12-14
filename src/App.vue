@@ -495,10 +495,17 @@ route()
             <a href="https://musicbrainz.org/" target="_blank" rel="noopener"
               >MusicBrainz</a
             >
+            and
+            <a href="https://itunes.apple.com/" target="_blank" rel="noopener"
+              >iTunes</a
+            >
           </span>
           <span>
             Artwork from
-            <a href="https://coverartarchive.org/" target="_blank" rel="noopener"
+            <a
+              href="https://coverartarchive.org/"
+              target="_blank"
+              rel="noopener"
               >Cover Art Archive</a
             >
           </span>

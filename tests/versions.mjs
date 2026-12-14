@@ -45,6 +45,9 @@ try {
     return r.fulfill({ status: 503 })
   })
   await page.route('https://coverartarchive.org/**', (r) => r.abort())
+  await page.route('https://itunes.apple.com/**', (r) =>
+    r.fulfill({ json: { results: [] } }),
+  )
   await page.route('https://lrclib.net/**', async (r) => {
     if (r.request().url().includes('/get/')) downloads++
     if (unavailable) return r.fulfill({ status: 503 })
@@ -77,8 +80,7 @@ try {
   await page.waitForTimeout(750)
   assert.ok(mb > 0)
   await capture('player')
-  await button('Song timing').click()
-  await button('Change version').click()
+  await button('Versions').click()
   await page.locator('dialog .entry').first().waitFor()
   await capture('versions')
   await page.locator('dialog .entry').first().click()
@@ -92,8 +94,7 @@ try {
   await ready()
   assert.equal(page.url(), changed)
   assert.equal(downloads, before)
-  await button('Song timing').click()
-  await button('Change version').click()
+  await button('Versions').click()
   await page.getByText(/Couldn’t load other versions/).waitFor()
   await capture('versions-down')
   await page
@@ -103,6 +104,90 @@ try {
   await ready()
   unavailable = false
   if (!folder) {
+    // Apple IDs are discovery keys only. Resolve a new title with v2, then
+    // download the chosen LRCLIB ID and preserve the choice across a switch.
+    const apple = {
+      trackId: 123456,
+      trackName: '夏日測試曲',
+      artistName: '新歌手',
+      trackTimeMillis: 201400,
+    }
+    const recording = {
+      id: 701,
+      trackName: '夏日测试曲',
+      artistName: '新歌手',
+      duration: 201,
+      hasSyncedLyrics: true,
+    }
+    let appleCalls = 0
+    await page.route('https://itunes.apple.com/**', (r) => {
+      const params = new URL(r.request().url()).searchParams
+      if (params.get('term') !== '夏日测') return r.fallback()
+      assert.equal(params.get('country'), 'tw')
+      appleCalls++
+      return r.fulfill({
+        json: { results: [apple, { ...apple, trackId: 456789 }] },
+      })
+    })
+    await page.route('https://lrclib.net/api/v2/search**', (r) => {
+      assert.equal(
+        new URL(r.request().url()).searchParams.get('q'),
+        '夏日測試曲 新歌手',
+      )
+      return r.fulfill({
+        json: [{ ...recording, id: 702, duration: 250 }, recording],
+      })
+    })
+    await page.route('https://lrclib.net/api/get/701', (r) =>
+      r.fulfill({
+        json: { ...recording, syncedLyrics: song.syncedLyrics },
+      }),
+    )
+    await page.route('https://lrclib.net/api/search**', (r) =>
+      r.fulfill({
+        json: [
+          {
+            ...recording,
+            id: 702,
+            albumName: 'Other',
+            duration: 250,
+            syncedLyrics: song.syncedLyrics,
+          },
+        ],
+      }),
+    )
+    await page.goto(url + '?q=' + encodeURIComponent('夏日测'))
+    await option.filter({ hasText: '夏日测试曲' }).waitFor()
+    assert.equal(await page.getByRole('option').count(), 1)
+    await option.click()
+    await ready()
+    assert.equal(page.url(), url + '?song=701')
+    await button('Versions').click()
+    await page.locator('dialog .entry').first().click()
+    await ready()
+    assert.equal(page.url(), url + '?song=702')
+    await page.goBack()
+    await option.filter({ hasText: '夏日测试曲' }).click()
+    await ready()
+    assert.equal(page.url(), url + '?song=702')
+    assert.equal(appleCalls, 1)
+    await page.route('https://lrclib.net/api/v2/search**', (r) =>
+      r.fulfill({ json: [] }),
+    )
+    await page.route('https://itunes.apple.com/**', (r) => {
+      if (new URL(r.request().url()).searchParams.get('term') !== '無歌詞')
+        return r.fallback()
+      return r.fulfill({
+        json: {
+          results: [{ ...apple, trackId: 999999, trackName: '無歌詞測試' }],
+        },
+      })
+    })
+    await page.goto(url + '?q=' + encodeURIComponent('無歌詞'))
+    await option.filter({ hasText: '无歌词测试' }).click()
+    await page.getByText(/No lyrics found for/).waitFor()
+    await button('← Back to results').click()
+    await option.filter({ hasText: '无歌词测试' }).waitFor()
     // A missing bundled ID can be replaced only with the same artist and song.
     await page.route('https://lrclib.net/api/get/**', (r) =>
       r.fulfill({ status: 404 }),
@@ -115,9 +200,6 @@ try {
     await option.click()
     await ready()
     assert.equal(page.url(), url + '?song=785')
-    await page.route('https://lrclib.net/api/search**', (r) =>
-      r.fulfill({ json: [] }),
-    )
     await page.goto(url + '?q=unlistedartist')
     await page.getByText(/No matches/).waitFor()
   }

@@ -168,6 +168,25 @@ export const starter = [...catalogue.values()].flatMap((artist) => {
   return rows
 })
 
+export function storeTitle(item: {
+  trackId: number
+  trackName: string
+  artistName: string
+  trackTimeMillis?: number
+}): Title {
+  const { artistName, trackName, trackTimeMillis } = item
+  return {
+    id: null,
+    key: 'itunes:' + item.trackId,
+    artistName,
+    trackName,
+    duration: null,
+    lengths: trackTimeMillis ? [Math.round(trackTimeMillis / 1000)] : [],
+    aliases: soloAliases.get(compact(artistName)) ?? forms(artistName),
+    forms: forms(trackName),
+  }
+}
+
 export function titleFor(song: Song, extra: Title[] = []) {
   const rows = [...starter, ...extra]
   return (
@@ -273,7 +292,10 @@ export function lookupCatalog(query: string, extra: Title[] = []) {
     return true
   })
 }
-export function sameSong(title: Title, song: Song) {
+export function sameSong(
+  title: Title,
+  song: Pick<Song, 'trackName' | 'artistName'>,
+) {
   return (
     compact(song.trackName) === compact(title.trackName) &&
     title.aliases.includes(compact(song.artistName))
@@ -281,7 +303,15 @@ export function sameSong(title: Title, song: Song) {
 }
 
 export function usable(s: Song) {
-  return !s.instrumental && !!(s.syncedLyrics?.trim() || s.plainLyrics?.trim())
+  return (
+    !s.instrumental &&
+    !!(
+      s.syncedLyrics?.trim() ||
+      s.plainLyrics?.trim() ||
+      s.hasSyncedLyrics ||
+      s.hasPlainLyrics
+    )
+  )
 }
 
 export function rankVersions(title: Title, rows: Song[]) {
@@ -294,7 +324,7 @@ export function rankVersions(title: Title, rows: Song[]) {
     return (
       Number(artist) * 32 +
       Number(exact) * 16 +
-      Number(!!s.syncedLyrics?.trim()) * 8 +
+      Number(!!s.syncedLyrics?.trim() || !!s.hasSyncedLyrics) * 8 +
       Number(delta <= 2) * 4 +
       Number(delta === 0) * 2 +
       Number(s.duration > 0)

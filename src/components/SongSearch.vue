@@ -67,9 +67,9 @@ async function choose(item: Suggestion) {
   failed.value = false
   selected.value = -1
   try {
-    const { versionsFor } = await import('../versions')
+    const { versionsFor, searchSummaries } = await import('../versions')
     const { sameSong } = await import('../search')
-    const results = await versionsFor(item, signal)
+    const results = await versionsFor(item, signal, searchSummaries)
     if (signal.aborted) return
     if (results[0] && sameSong(item, results[0])) {
       emit('select', { ...results[0], catalogKey: item.key })
@@ -106,8 +106,10 @@ watch(
       controller.abort()
     })
     try {
-      const [{ lookupCatalog, matchesSaved, sameSong, mergeResults }, artists] =
-        await Promise.all([import('../search'), extra])
+      const [
+        { lookupCatalog, matchesSaved, sameSong, mergeResults, usable },
+        artists,
+      ] = await Promise.all([import('../search'), extra])
       if (signal.aborted) return
       const rows = lookupCatalog(q, artists)
       const local: Result[] = []
@@ -139,10 +141,36 @@ watch(
       // Only debounce the network request. Local songs stay selectable throughout.
       timer = setTimeout(async () => {
         try {
-          const { searchLyrics, alternate } = await import('../versions')
+          const { searchITunes } = await import('../itunes')
+          const titles = await searchITunes(q, signal).catch(() => [])
+          signal.throwIfAborted()
+          if (titles.length) {
+            const current = results.value
+            const additions: Result[] = []
+            for (const title of titles) {
+              const saved = props.recent.find(
+                (s) => s.id === choices[title.key],
+              )
+              if (
+                current.some((s) => s.id === saved?.id || sameSong(title, s)) ||
+                additions.some((s) => s.id === saved?.id || sameSong(title, s))
+              )
+                continue
+              additions.push(saved ?? title)
+            }
+            // Preserve the active keyboard selection and instant local hits.
+            const at = Math.max(3, selected.value + 1)
+            results.value = [
+              ...current.slice(0, at),
+              ...additions,
+              ...current.slice(at),
+            ]
+            return
+          }
+          const { searchSummaries, alternate } = await import('../versions')
           signal.throwIfAborted()
           const search = async (term: string) =>
-            (await searchLyrics(term, signal)).filter((s) => !s.instrumental)
+            (await searchSummaries(term, signal)).filter(usable)
           let matches = await search(q)
           if (!matches.length && /\p{Script=Han}/u.test(q)) {
             const other = await alternate(q)
@@ -152,7 +180,9 @@ watch(
             results.value = mergeResults(
               results.value,
               matches.sort(
-                (a, b) => Number(!!b.syncedLyrics) - Number(!!a.syncedLyrics),
+                (a, b) =>
+                  Number(!!(b.hasSyncedLyrics || b.syncedLyrics)) -
+                  Number(!!(a.hasSyncedLyrics || a.syncedLyrics)),
               ),
             )
         } catch {
@@ -160,7 +190,7 @@ watch(
         } finally {
           if (!signal.aborted) searching.value = false
         }
-      }, 300)
+      }, 500)
     } catch {
       if (!signal.aborted) failed.value = true
     } finally {
@@ -310,7 +340,9 @@ function clear() {
               : !online
                 ? 'No saved songs match.'
                 : versions
-                  ? 'No lyrics found for ' + versions.title.trackName + '.'
+                  ? 'No lyrics found for ' +
+                    display(versions.title.trackName) +
+                    '.'
                   : 'No matches. Try another title or artist.'
           }}
         </p>

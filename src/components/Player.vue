@@ -2,6 +2,7 @@
 import { computed, ref, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import {
   ArrowLeft,
+  ChevronDown,
   Heart,
   Timer,
   Settings,
@@ -311,7 +312,6 @@ function restart() {
   marks.value = []
 }
 function changeVersion() {
-  settings.value?.close()
   pause()
   choosing.value = true
 }
@@ -336,7 +336,17 @@ function toggleEditing() {
       </div>
       <div v-else class="title">
         {{ display(song.trackName)
-        }}<small>{{ display(song.artistName) }}</small>
+        }}<small class="artist"
+          ><span>{{ display(song.artistName) }}</span>
+          <button
+            v-if="song.id"
+            :disabled="fetching || marking"
+            aria-haspopup="dialog"
+            @click="changeVersion"
+          >
+            Versions <ChevronDown />
+          </button>
+        </small>
       </div>
       <button
         v-if="song.id"
@@ -555,7 +565,6 @@ function toggleEditing() {
             @change="changeLength"
         /></label>
         <div class="tabs" v-if="!marking">
-          <button v-if="song.id" @click="changeVersion">Change version</button>
           <button @click="startTiming">Tap to time</button>
           <button @click="download">Export LRC</button>
           <button v-if="custom" @click="resetTiming">Reset timing</button>
@@ -604,6 +613,40 @@ function toggleEditing() {
 }
 .head .art {
   width: 46px;
+}
+.artist {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 0;
+}
+.artist span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.artist button {
+  min-height: 26px;
+  gap: 1px;
+  font-size: 12px;
+}
+.artist svg {
+  width: 13px;
+  height: 13px;
+}
+@media (max-width: 400px) {
+  .head .icon {
+    width: 38px;
+  }
+}
+@media (max-width: 365px) {
+  .artist {
+    flex-direction: column;
+    align-items: start;
+    gap: 0;
+  }
+  .artist span {
+    max-width: 100%;
+  }
 }
 .placeholder span {
   display: block;

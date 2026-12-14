@@ -7,6 +7,8 @@ import {
   lookupCatalog,
   discoveredTitles,
   rankVersions,
+  storeTitle,
+  usable,
 } from './search'
 import artists from '../catalog/artists.json'
 import duets from '../catalog/duets.txt?raw'
@@ -248,4 +250,49 @@ it('applies every duet credit to exactly one catalogue entry', () => {
       expect.arrayContaining([compact(guest), compact(alias)]),
     )
   }
+})
+
+it('normalizes iTunes titles and ranks LRCLIB v2 summaries', () => {
+  const title = storeTitle({
+    trackId: 123456,
+    trackName: '告白氣球',
+    artistName: '周杰倫',
+    trackTimeMillis: 215400,
+  })
+  expect(title.id).toBeNull()
+  expect(title.key).toBe('itunes:123456')
+  expect(title.lengths).toEqual([215])
+  expect(title.aliases).toContain('jaychou')
+  const synced = {
+    id: 28796317,
+    trackName: '告白气球',
+    artistName: 'Jay Chou',
+    duration: 215,
+    hasSyncedLyrics: true,
+    hasPlainLyrics: true,
+  }
+  const plain = {
+    ...synced,
+    id: 28796318,
+    hasSyncedLyrics: false,
+    hasPlainLyrics: true,
+  }
+  const empty = {
+    ...synced,
+    id: 28796319,
+    hasSyncedLyrics: false,
+    hasPlainLyrics: false,
+  }
+  const instrumental = {
+    ...synced,
+    id: 28796320,
+    instrumental: true,
+  }
+  expect(usable(synced)).toBe(true)
+  expect(usable(plain)).toBe(true)
+  expect(usable(empty)).toBe(false)
+  expect(usable(instrumental)).toBe(false)
+  expect(
+    rankVersions(title, [empty, instrumental, plain, synced]).map((s) => s.id),
+  ).toEqual([28796317, 28796318])
 })

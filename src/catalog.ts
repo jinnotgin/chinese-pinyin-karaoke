@@ -3,6 +3,8 @@ export interface Song {
   catalogKey?: string
   id: number
   hasTiming?: boolean
+  hasSyncedLyrics?: boolean
+  hasPlainLyrics?: boolean
   trackName: string
   artistName: string
   duration: number

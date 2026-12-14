@@ -41,7 +41,7 @@ async function load() {
         seen.add(key)
         return s.id !== props.song.id
       })
-      .map((s) => ({ ...s, catalogKey: title.key }))
+      .map((s) => ({ ...s, catalogKey: props.song.catalogKey ?? title.key }))
     status.value = rows.value.length ? '' : 'No other versions found.'
   } catch {
     status.value =
