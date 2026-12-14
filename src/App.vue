@@ -300,14 +300,14 @@ async function route(preview?: Song) {
   }
 }
 watchEffect(() => {
-  document.title =
-    (settingsOpen.value
-      ? 'Settings'
-      : song.value
-        ? display(song.value.trackName)
-        : page.value === 'home'
-          ? 'Mandarin karaoke'
-          : pageTitle.value) + ' · Pinyin K'
+  const section = settingsOpen.value
+    ? 'Settings'
+    : song.value
+      ? display(song.value.trackName)
+      : page.value === 'home'
+        ? ''
+        : pageTitle.value
+  document.title = section ? section + ' · Pinyin K' : 'Pinyin K'
 })
 for (const event of ['online', 'offline'])
   window.addEventListener(event, connectivity)
