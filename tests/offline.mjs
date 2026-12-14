@@ -363,7 +363,7 @@ try {
   assert.ok(await page.getByLabel('Edit pronunciation').isDisabled())
   await page.evaluate(() => {
     const [song] = JSON.parse(localStorage.getItem('recent'))
-    const older = [1, 2, 3].map((id) => ({
+    const older = [1, 2, 3, 4, 5, 6].map((id) => ({
       ...song,
       id,
       trackName: 'Older ' + id,
@@ -374,10 +374,11 @@ try {
   await page.goto('http://127.0.0.1:4183/')
   await recent.getByText('Test track').waitFor()
   assert.equal(await picks.count(), 0)
-  assert.equal(await recent.locator('.entry').count(), 3)
+  assert.equal(await recent.locator('.entry').count(), 6)
+  assert.equal(await recent.getByText('Older 6').count(), 0)
   await recent.getByRole('button', { name: 'See all' }).click()
-  await recent.getByText('Older 3').waitFor()
-  assert.equal(await recent.locator('.entry').count(), 4)
+  await recent.getByText('Older 6').waitFor()
+  assert.equal(await recent.locator('.entry').count(), 7)
   await page.getByRole('button', { name: 'Back to Home' }).click()
   await recent.getByRole('button', { name: 'See all' }).waitFor()
   assert.equal(new URL(page.url()).search, '')

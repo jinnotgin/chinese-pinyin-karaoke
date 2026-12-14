@@ -85,7 +85,7 @@ const sections = computed(() => {
     return [{ title: pageTitle.value, songs: recent.value, saved: true }]
 
   if (recent.value.length)
-    return [{ title: 'Recent', songs: recent.value.slice(0, 3), saved: true }]
+    return [{ title: 'Recent', songs: recent.value.slice(0, 6), saved: true }]
   return online.value
     ? [{ title: 'Karaoke picks', songs: picks, saved: false }]
     : []
