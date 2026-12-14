@@ -492,12 +492,12 @@ route()
           </span>
           <span>
             Song data from
-            <a href="https://musicbrainz.org/" target="_blank" rel="noopener"
-              >MusicBrainz</a
-            >
-            and
             <a href="https://itunes.apple.com/" target="_blank" rel="noopener"
               >iTunes</a
+            >
+            and
+            <a href="https://musicbrainz.org/" target="_blank" rel="noopener"
+              >MusicBrainz</a
             >
           </span>
           <span>
