@@ -1,0 +1,13 @@
+{
+  "name": "pinyin-k-promo",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "render": "node build.mjs"
+  },
+  "dependencies": {
+    "js-synthesizer": "1.13.0",
+    "three": "0.180.0",
+    "esbuild": "0.28.2"
+  }
+}

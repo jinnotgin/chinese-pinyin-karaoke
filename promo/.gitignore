@@ -1,0 +1,24 @@
+# Local exports, instrument banks and render intermediates
+*.mp4
+*.mov
+*.webm
+*.wav
+*.m4a
+*.sf2
+__pycache__/
+.venv/
+.cache/
+exports/
+
+# Local experiments that predate the standalone generator
+/echo/
+/stage/
+/capture.mjs
+/demo.mjs
+/landscape.py
+/render.py
+/score.py
+/wide-capture.mjs
+/chorus.png
+/player.png
+/wide-*.png
