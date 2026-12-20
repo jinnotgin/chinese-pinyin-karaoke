@@ -105,7 +105,6 @@ function toggle() {
   if (position.value >= track.value.duration) seek(0)
   follow()
   anchor = performance.now() - position.value * 1000
-  prefs.value.syncTipDismissed = true
   running.value = true
   wake()
   tick()
@@ -116,7 +115,6 @@ function sync(t: number) {
     return
   }
   status.value = ''
-  prefs.value.syncTipDismissed = true
   seek(t)
   if (!running.value) toggle()
 }
@@ -406,16 +404,7 @@ function toggleEditing() {
         <template v-else>{{ display(line.text) || '♪' }}</template>
       </button>
     </div>
-    <aside
-      v-if="
-        !fetching &&
-        !loading &&
-        !prefs.syncTipDismissed &&
-        !editing &&
-        !detached
-      "
-      class="tip"
-    >
+    <aside v-if="!fetching && !loading && !prefs.syncTipDismissed" class="tip">
       <div>
         <strong>Pinyin K shows lyrics only</strong>
         Tap the line you’re singing to sync the lyrics.
