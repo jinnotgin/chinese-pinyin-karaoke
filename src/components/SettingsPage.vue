@@ -6,10 +6,6 @@ import { prefs, theme, display } from '../preferences'
 import { save } from '../catalog'
 import { pronunciation } from '../lyrics'
 defineEmits(['back'])
-function resetTips() {
-  prefs.value.musicTipDismissed = false
-  prefs.value.syncTipDismissed = false
-}
 const draft = ref({ ...theme.value })
 const valid = computed(() => usable(draft.value))
 watch(draft, (t) => {
@@ -159,15 +155,15 @@ function update(key: 'backdrop' | 'accent', e: Event) {
       </p>
     </section>
     <section>
-      <h2>Player tips</h2>
+      <h2>Player tip</h2>
       <button
-        v-if="prefs.musicTipDismissed || prefs.syncTipDismissed"
+        v-if="prefs.syncTipDismissed"
         class="soft"
-        @click="resetTips"
+        @click="prefs.syncTipDismissed = false"
       >
-        Show player tips again
+        Show player tip again
       </button>
-      <p v-else role="status">Player tips are on.</p>
+      <p v-else role="status">Player tip is on.</p>
     </section>
   </main>
 </template>

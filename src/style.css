@@ -77,6 +77,12 @@ footer {
 header {
   height: 98px;
 }
+.tagline {
+  margin: 0 0 18px;
+  color: #d3cfdf;
+  font-size: 15px;
+  text-wrap: balance;
+}
 .brand-mark {
   width: 39px;
   height: 39px;

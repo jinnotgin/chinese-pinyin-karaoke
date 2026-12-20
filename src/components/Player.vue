@@ -5,7 +5,7 @@ import {
   ChevronDown,
   Heart,
   Settings,
-  Play,
+  ListVideo,
   Pause,
   AudioLines,
   TriangleAlert,
@@ -66,9 +66,6 @@ const message = computed(() =>
       ? 'Loading pinyin…'
       : warning.value || status.value || notice,
 )
-const showMusicTip = computed(
-  () => !message.value && !prefs.value.musicTipDismissed,
-)
 const changes = ref(read<Record<string, string>>('corrections:' + song.id, {}))
 const editing = ref(false),
   word = ref(''),
@@ -108,6 +105,7 @@ function toggle() {
   if (position.value >= track.value.duration) seek(0)
   follow()
   anchor = performance.now() - position.value * 1000
+  prefs.value.syncTipDismissed = true
   running.value = true
   wake()
   tick()
@@ -335,7 +333,7 @@ function toggleEditing() {
       />
     </div>
     <div
-      v-if="timingLabel || message || showMusicTip"
+      v-if="timingLabel || message"
       class="mode"
       :class="{ warning }"
       role="status"
@@ -343,18 +341,8 @@ function toggleEditing() {
       <TriangleAlert v-if="warning" />
       <AudioLines v-else />
       {{ timingLabel }}
-      <span v-if="timingLabel && (message || showMusicTip)">·</span>
+      <span v-if="timingLabel && message">·</span>
       {{ message }}
-      <span v-if="showMusicTip" class="tip">
-        Play music separately
-        <button
-          class="icon dismiss"
-          aria-label="Dismiss music tip"
-          @click="prefs.musicTipDismissed = true"
-        >
-          <X />
-        </button>
-      </span>
     </div>
     <div
       v-if="loading"
@@ -418,6 +406,28 @@ function toggleEditing() {
         <template v-else>{{ display(line.text) || '♪' }}</template>
       </button>
     </div>
+    <aside
+      v-if="
+        !fetching &&
+        !loading &&
+        !prefs.syncTipDismissed &&
+        !editing &&
+        !detached
+      "
+      class="tip"
+    >
+      <div>
+        <strong>Pinyin K shows lyrics only</strong>
+        Tap the line you’re singing to sync the lyrics.
+      </div>
+      <button
+        class="icon"
+        aria-label="Dismiss sync tip"
+        @click="prefs.syncTipDismissed = true"
+      >
+        <X />
+      </button>
+    </aside>
     <div class="deck" :inert="fetching">
       <div class="tools" v-if="!fetching">
         <button v-if="editing" class="soft" @click="editing = false">
@@ -429,16 +439,6 @@ function toggleEditing() {
         <small v-else-if="index < 0"
           >First line at {{ time(track.lines[0]?.at || 0) }}</small
         >
-        <small v-else-if="!prefs.syncTipDismissed" class="tip">
-          Tap any line to sync
-          <button
-            class="icon dismiss"
-            aria-label="Dismiss sync tip"
-            @click="prefs.syncTipDismissed = true"
-          >
-            <X />
-          </button>
-        </small>
         <small v-if="editing">Tap a character to change its pinyin</small>
       </div>
       <input
@@ -465,10 +465,8 @@ function toggleEditing() {
           :aria-label="running ? 'Pause sync' : 'Start sync'"
           @click="toggle"
         >
-          <Pause v-if="running" fill="currentColor" /><Play
-            v-else
-            fill="currentColor"
-          />
+          <Pause v-if="running" fill="currentColor" />
+          <ListVideo v-else />
         </button>
         <button @click="seek(position + 0.5)"><Redo2 />+0.5s</button>
         <button
@@ -615,23 +613,24 @@ function toggleEditing() {
   width: 16px;
 }
 .tip {
-  position: relative;
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  min-height: 36px;
+  justify-content: space-between;
+  width: min(calc(100% - 40px), 448px);
+  padding: 10px 4px 10px 14px;
+  border: 1px solid #ffffff1a;
+  border-radius: 14px;
+  background: #ffffff0d;
+  font-size: 13px;
+  line-height: 1.5;
 }
-.dismiss {
-  position: absolute;
-  left: 100%;
-  top: 50%;
-  transform: translateY(-50%);
-  width: 36px;
-  min-height: 36px;
-  color: inherit;
+.tip strong {
+  display: block;
+  color: var(--accent);
+  font-size: 14px;
 }
-.dismiss svg {
-  width: 16px;
-  color: inherit;
+.tip .icon {
+  color: var(--dim);
 }
 .mode.warning,
 .mode.warning svg {

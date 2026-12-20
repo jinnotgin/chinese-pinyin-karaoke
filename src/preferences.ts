@@ -10,10 +10,16 @@ const defaults = {
   lyricLead: 0.5,
   layout: 'both',
   chineseFirst: false,
-  musicTipDismissed: false,
   syncTipDismissed: false,
 }
-export const prefs = ref({ ...defaults, ...read('display', defaults) })
+const { musicTipDismissed, ...savedDisplay } = read<
+  Partial<typeof defaults> & { musicTipDismissed?: boolean }
+>('display', {})
+export const prefs = ref({
+  ...defaults,
+  ...savedDisplay,
+  syncTipDismissed: !!(musicTipDismissed || savedDisplay.syncTipDismissed),
+})
 // The old player saved "original" even when only the text size was edited.
 if (!read('scriptChosen', false) && prefs.value.script === 'char')
   prefs.value.script = 'cn'

@@ -374,6 +374,9 @@ route()
             : 'Offline · Connect to search for songs'
         }}
       </p>
+      <p v-if="page === 'home' && !error" class="tagline">
+        Sing along to Mandarin songs with pinyin lyrics.
+      </p>
       <SongSearch
         v-if="page === 'home' && !error"
         :model-value="query"
