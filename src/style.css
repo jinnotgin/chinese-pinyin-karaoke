@@ -78,10 +78,14 @@ header {
   height: 98px;
 }
 .tagline {
-  margin: 0 0 18px;
+  margin: 0 0 22px;
   color: #d3cfdf;
   font-size: 15px;
   text-wrap: balance;
+}
+/* Account for the space below the centered logo when the tagline follows it. */
+.tagline:first-child {
+  margin-top: -7.5px;
 }
 .brand-mark {
   width: 39px;
@@ -172,6 +176,7 @@ h2 {
   margin: 0 -10px 0 -6px;
 }
 .see-all {
+  margin-block: -7px;
   font-size: 14px;
   gap: 3px;
 }
@@ -321,6 +326,9 @@ li {
     height: 86px;
     gap: 7px;
   }
+  .tagline:first-child {
+    margin-top: -4px;
+  }
   .brand {
     font-size: 21px;
     gap: 7px;
@@ -348,6 +356,9 @@ li {
 @media (max-width: 365px) {
   header.row {
     gap: 4px;
+  }
+  .tagline:first-child {
+    margin-top: -6.5px;
   }
   .brand {
     font-size: 18px;

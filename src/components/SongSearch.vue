@@ -370,7 +370,7 @@ function clear() {
 }
 .lookup {
   position: relative;
-  margin: 8px 0 29px;
+  margin: 0 0 24px;
   z-index: 1;
 }
 .field {
