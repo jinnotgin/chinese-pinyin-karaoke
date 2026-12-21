@@ -10,7 +10,14 @@ const file = (p) =>
   ";base64," +
   readFileSync(p).toString("base64");
 
-export async function render(work, demo, audio, output) {
+export async function render(
+  work,
+  demo,
+  audio,
+  output,
+  gain = -1.3,
+  duration = 32,
+) {
   const js = (
     await build({
       entryPoints: ["handoff.js"],
@@ -58,7 +65,7 @@ export async function render(work, demo, audio, output) {
         "-pix_fmt",
         "yuv420p",
         "-af",
-        "volume=-1.3dB",
+        `volume=${gain}dB`,
         "-c:a",
         "aac",
         "-b:a",
@@ -75,7 +82,7 @@ export async function render(work, demo, audio, output) {
       file(join(work, "q" + i + ".png")),
     );
     let index = -1;
-    for (let n = 0; n < 960; n++) {
+    for (let n = 0; n < duration * 30; n++) {
       const sec = n / 30;
       let src = null;
       if (sec >= 13 && sec < 18) {
@@ -88,20 +95,26 @@ export async function render(work, demo, audio, output) {
             )
           ];
       } else if (sec >= 18) {
+        // Finish on the third change before the handset turns away.
+        const playback =
+          (duration > 32 ? Math.min(sec, duration - 6.5) : sec) - 19.25;
         while (
           index + 1 < demo.frames.length &&
-          demo.frames[index + 1] <= sec - 19.25
+          demo.frames[index + 1] <= playback
         )
           index++;
         src = index < 0 ? still : file(join(work, "f" + index + ".jpg"));
       }
+      // Lengthen the steady phone shot only. The app recording runs in real time.
+      const hold = (duration - 32) * 30;
+      const picture = n - Math.min(hold, Math.max(0, n - 22 * 30));
       const encoded = await page.evaluate(
         (args) => window.draw(...args),
-        [n - 120, src, demo.tapPoint],
+        [picture - 120, src, demo.tapPoint],
       );
       if (!ff.stdin.write(Buffer.from(encoded, "base64")))
         await once(ff.stdin, "drain");
-      if (n % 240 === 0) console.log(n + "/960");
+      if (n % 240 === 0) console.log(n + "/" + duration * 30);
     }
     ff.stdin.end();
     if ((await finished)[0] !== 0) throw Error("FFmpeg render failed");

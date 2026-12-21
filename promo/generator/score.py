@@ -5,10 +5,14 @@ from overture import arrange
 from pathlib import Path
 import numpy as np
 from scipy.signal import butter, sosfilt
-from scipy.io.wavfile import write
+from scipy.io.wavfile import read, write
 from scipy.ndimage import uniform_filter1d
 
 base = Path(sys.argv[1])
+if "--v24" in sys.argv[3:]:
+    # v24 replaces the whole score with the standalone 中国风 arrangement.
+    subprocess.run([sys.executable, "ballad.py", *sys.argv[1:3]], check=True)
+    sys.exit()
 cue = json.load(open("cue.json"))
 rng = random.Random(521)
 rate = 48000
@@ -271,14 +275,65 @@ arrange(
     rate,
     B,
     cue["revealBeat"],
+    "--lyric-bounces" in sys.argv[3:],
 )
+if "--breath" in sys.argv:
+    # From the landing on 残 to the landing on 满, allow only releases.
+    for track in tracks:
+        track["events"][:] = [
+            e for e in track["events"] if not e[2] or not 9.5 * rate < e[0] < 11 * rate
+        ]
+landings = "--v23" in sys.argv[3:]
+steady = landings or "--v22" in sys.argv[3:]
+hybrid = steady or "--v21" in sys.argv[3:]
+if hybrid:
+    # Render the original performance separately so the stem levels stay identical.
+    subprocess.run(
+        [
+            sys.executable,
+            __file__,
+            *sys.argv[1:3],
+            "--v14",
+            "--lyric-bounces",
+            *(["--breath"] if steady else []),
+        ],
+        check=True,
+    )
+    _, opening = read(Path(sys.argv[2]) / "score.wav")
+pulse = hybrid or "--v20" in sys.argv[3:]
+two_scrolls = pulse or "--v19" in sys.argv[3:]
+continuous = two_scrolls or "--v18" in sys.argv[3:]
+natural = continuous or "--v17" in sys.argv[3:]
+duration = 35.5 if two_scrolls else 39 if natural else 32
+v16 = natural or "--v16" in sys.argv[3:]
+if v16 or "--chrysanthemum" in sys.argv[3:]:
+    from chrysanthemum import arrange_chorus
+
+    arrange_chorus(
+        tracks,
+        instrument,
+        bass,
+        guitar,
+        section,
+        second,
+        spark,
+        rate,
+        B,
+        v16,
+        natural,
+        continuous,
+        two_scrolls,
+        kit,
+        pulse,
+        steady,
+    )
 for track in tracks:
     track["events"].sort(key=lambda e: (e[0], e[2]))
 raw = subprocess.check_output(
-    ["node", "fluid.cjs", base / "GeneralUser-GS.sf2"],
+    ["node", "fluid.cjs", base / "GeneralUser-GS.sf2", str(duration)],
     input=json.dumps(tracks).encode(),
 )
-mix = np.zeros((rate * 32, 2))
+mix = np.zeros((round(rate * duration), 2))
 for track, stem in zip(tracks, np.frombuffer(raw, "<f4").reshape(len(tracks), -1, 2)):
     x = sosfilt(
         butter(2, track["low"], "highpass", fs=rate, output="sos"), stem, axis=0
@@ -287,10 +342,60 @@ for track, stem in zip(tracks, np.frombuffer(raw, "<f4").reshape(len(tracks), -1
     ref = np.percentile(rms[rms > rms.max() * 0.07], 70)
     if not np.isfinite(ref) or ref <= 0:
         raise ValueError(f'Missing sound for program {track["program"]}')
+    if natural and not track.get("song_lead"):
+        # Pull the promo band away under the song, then return on the turn.
+        # Keep a quiet acoustic bed behind the exposed piano and flute.
+        floor = {24: 0.38, 42: 0.32, 48: 0.23, 33: 0.2}.get(track["program"], 0)
+        turn = duration - 6
+        gain = np.interp(
+            np.arange(len(x)) / rate,
+            [14.4, 16.2, 17.8, turn - 0.6, turn + 0.05, turn + 1.55],
+            [1, floor * 1.4, floor, floor, 0.24, 1],
+        )
+        if pulse:
+            # Ease the rhythm section in across the reveal, behind the steady D.
+            gain *= np.interp(np.arange(len(x)) / rate, [7.95, 8, 9.75], [1, 0.68, 1])
+        x *= gain[:, None]
+    if pulse and track["program"] == 48:
+        x *= np.interp(np.arange(len(x)) / rate, [0, 1.9, 4, 8], [0.14, 0.65, 0.79, 1])[
+            :, None
+        ]
+    if pulse and track["drums"]:
+        x *= np.interp(
+            np.arange(len(x)) / rate, [0, 10, 12.5, 14], [0.62, 0.48, 0.8, 1]
+        )[:, None]
+    if pulse and track["program"] == 1:
+        x *= np.interp(
+            np.arange(len(x)) / rate,
+            [0, 6, 9, 15, 18, 19.4, 20.7],
+            [0.48, 0.54, 0.88, 1, 1.2, 0.72, 1],
+        )[:, None]
+    if pulse and track["program"] == 24:
+        x *= np.interp(np.arange(len(x)) / rate, [0, 2, 4, 8], [0.48, 0.51, 0.8, 1])[
+            :, None
+        ]
+    if steady and track.get("song_lead"):
+        # Let the flute carry the sustained syllables over softer piano attacks.
+        level = 0.59 if track["program"] == 1 else 1.32
+        x *= np.interp(
+            np.arange(len(x)) / rate, [18.85, 19.27, 28.7, 29.42], [1, level, level, 0]
+        )[:, None]
     mix += x * 10 ** (track["level"] / 20) / ref
 env = np.sqrt(np.maximum(0, uniform_filter1d((mix**2).mean(1), size=4800)))
 mix /= np.maximum(1, env[:, None] / 0.21) ** 0.58
 mix[-rate:] *= np.cos(np.linspace(0, np.pi / 2, rate))[:, None] ** 2
-write(
-    Path(sys.argv[2]) / "score.wav", rate, (np.tanh(mix * 1.21) * 30200).astype("int16")
-)
+audio = (np.tanh(mix * 1.21) * 30200).astype("int16")
+if hybrid:
+    # Match both original export gains and crossfade over the last bar of search.
+    audio = audio.astype(float) * 10 ** (-2.4 / 20)
+    t = np.clip((np.arange(len(opening)) / rate - 14) / 2, 0, 1)[:, None]
+    w = (1 - np.cos(np.pi * t)) / 2
+    audio[: len(opening)] = audio[: len(opening)] * w + opening * 10 ** (-1.3 / 20) * (
+        1 - w
+    )
+if landings:
+    from landings import mix_landings
+
+    mix_landings(audio, rate, base / "GeneralUser-GS.sf2")
+    np.clip(audio, -32768, 32767, out=audio)
+write(Path(sys.argv[2]) / "score.wav", rate, audio.astype("int16"))

@@ -8,7 +8,8 @@
 __pycache__/
 .venv/
 .cache/
-exports/
+exports/*
+!exports/Pinyin-K-v24.mp4
 
 # Local experiments that predate the standalone generator
 /echo/

@@ -13,7 +13,7 @@ js.waitForReady()
     syn.setReverbOn(true);
     syn.setReverb(0.38, 0.56, 0.85, 0.34);
     const tracks = JSON.parse(fs.readFileSync(0, "utf8"));
-    const size = 48000 * 32;
+    const size = 48000 * Number(process.argv[3] || 32);
     for (const { program, pan, send, drums, events } of tracks) {
       const c = drums ? 9 : 0;
       syn.midiProgramSelect(c, bank, drums ? 128 : 0, program);

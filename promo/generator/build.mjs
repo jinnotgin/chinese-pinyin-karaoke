@@ -15,6 +15,12 @@ import { capture } from "./capture.mjs";
 import { render } from "./render.mjs";
 const root = fileURLToPath(new URL("../../", import.meta.url));
 process.chdir(fileURLToPath(new URL(".", import.meta.url)));
+const version =
+  [24, 23, 22, 21, 20, 19, 18, 17, 16].find((v) =>
+    process.argv.includes(`--v${v}`),
+  ) ?? 14;
+const natural = version >= 17;
+const duration = version >= 19 ? 35.5 : natural ? 39 : 32;
 const cache = resolve("../.cache");
 mkdirSync(cache, { recursive: true });
 const work = mkdtempSync(join(cache, "render-"));
@@ -56,7 +62,13 @@ try {
     ),
   );
   console.log("Rendering the FluidSynth score");
-  run(process.env.PYTHON || "python3", "score.py", cache, work);
+  run(
+    process.env.PYTHON || "python3",
+    "score.py",
+    cache,
+    work,
+    `--v${version}`,
+  );
   const app = join(work, "app");
   execFileSync("npm", ["run", "build", "--", "--outDir", app], {
     cwd: root,
@@ -65,11 +77,18 @@ try {
     env: { ...process.env, CF_PAGES_COMMIT_SHA: "5c59ee2" },
   });
   console.log("Capturing the demo in a temporary Chrome profile");
-  const demo = await capture(app, song, work);
+  const demo = await capture(app, song, work, version === 16, natural);
   console.log("Rendering the 3D animation");
   const master = join(work, "master.mp4"),
     share = join(work, "share.mp4");
-  await render(work, demo, join(work, "score.wav"), master);
+  await render(
+    work,
+    demo,
+    join(work, "score.wav"),
+    master,
+    version >= 21 ? 0 : version >= 16 ? -2.4 : -1.3,
+    duration,
+  );
   run(
     "ffmpeg",
     "-v",
@@ -114,12 +133,13 @@ try {
         (s) =>
           s.width === width &&
           s.height === (width * 9) / 16 &&
-          +s.nb_frames === 960 &&
-          +s.duration === 32 &&
+          +s.nb_frames === duration * 30 &&
+          +s.duration === duration &&
           s.codec_name === "h264",
       ) ||
       !streams.some(
-        (s) => s.codec_name === "aac" && Math.abs(+s.duration - 32) < 0.05,
+        (s) =>
+          s.codec_name === "aac" && Math.abs(+s.duration - duration) < 0.05,
       )
     )
       throw Error("Invalid movie: " + path);
@@ -129,7 +149,7 @@ try {
     [master, ""],
     [share, "-Share"],
   ]) {
-    const dest = resolve("../exports/Pinyin-K-v14" + suffix + ".mp4");
+    const dest = resolve(`../exports/Pinyin-K-v${version}${suffix}.mp4`);
     renameSync(path, dest);
     console.log(dest);
   }

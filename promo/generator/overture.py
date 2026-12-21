@@ -17,6 +17,7 @@ def arrange(
     rate,
     B,
     reveal_beat,
+    lyric_bounces=False,
 ):
     # Retain Bloom's MIDI arrangement from bar seven. Render one continuous score.
     for track in tracks:
@@ -134,22 +135,34 @@ def arrange(
     )
     for t, n in [(14, 69), (14.57, 71)]:
         vibes(t, n, 0.4, 69)
-    for j, n in enumerate([69, 71, 78]):
+    pitches = [74, 76, 78] if lyric_bounces else [69, 71, 78]
+    for j, n in enumerate(pitches):
         keys(reveal_beat + j, n, 0.87, 100, 0)
         vibes(reveal_beat + j, n, 0.73, 80, 0)
         spark(reveal_beat + j, n + 12, 0.69, 72, 0)
         guitar(reveal_beat + j, n - 12, 0.65, 86, 0)
-    # Pass the horn's descending phrase to the piano within the same A7 chord.
-    chord(section, 20, [57, 61, 67], 3.67, 55, 0.045)
-    line(horn, 20, [(0, 76, 0.91), (1.5, 73, 0.38), (2, 71, 0.52)], 80)
-    line(keys, 20, [(1.52, 73, 0.46), (2, 71, 0.89), (3.52, 69, 1.39)], 88)
-    line(guitar, 21, [(0.54, 61, 0.64), (1.54, 64, 0.71), (2.5, 57, 0.52)], 75)
-    line(
-        spark,
-        23,
-        [(0, 57, 0.63), (0.25, 61, 0.6), (0.5, 64, 0.57), (0.75, 69, 0.68)],
-        70,
-    )
+    if lyric_bounces:
+        # Let the brass answer in the gap. The second tile row lands on beats 22–24.
+        chord(section, 20, [57, 62, 66], 3.67, 55, 0.045)
+        line(horn, 20, [(0, 76, 0.82), (1, 74, 0.52)], 75)
+        for j, n in enumerate([78, 81, 83]):
+            at = reveal_beat + 5 + j
+            keys(at, n, 1.62 if j == 2 else 0.89, 103, 0)
+            vibes(at, n, 0.82, 85, 0)
+            spark(at, n + 12, 0.69, 76, 0)
+            guitar(at, n - 12, 0.65, 86, 0)
+    else:
+        # Pass the horn's descending phrase to the piano within the same A7 chord.
+        chord(section, 20, [57, 61, 67], 3.67, 55, 0.045)
+        line(horn, 20, [(0, 76, 0.91), (1.5, 73, 0.38), (2, 71, 0.52)], 80)
+        line(keys, 20, [(1.52, 73, 0.46), (2, 71, 0.89), (3.52, 69, 1.39)], 88)
+        line(guitar, 21, [(0.54, 61, 0.64), (1.54, 64, 0.71), (2.5, 57, 0.52)], 75)
+        line(
+            spark,
+            23,
+            [(0, 57, 0.63), (0.25, 61, 0.6), (0.5, 64, 0.57), (0.75, 69, 0.68)],
+            70,
+        )
     # A quiet rhythmic echo as the guitar takes over.
     for t, n in [(24.53, 61), (25.78, 64), (26.52, 66), (28.52, 62)]:
         mute(t, n, 0.18, 54)

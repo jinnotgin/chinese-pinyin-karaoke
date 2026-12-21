@@ -4,7 +4,7 @@ import { join } from "node:path";
 import sharp from "sharp";
 
 // Only the isolated recording uses short, accelerated cues. Never write to the app or lyric cache.
-function demoLyrics(source) {
+function demoLyrics(source, v16, natural) {
   const rows = source.split("\n");
   function seconds(row) {
     const match = row?.match(/^\[(\d+):(\d+\.\d+)\]/);
@@ -35,6 +35,16 @@ function demoLyrics(source) {
       }
       return lines.map((line, j) => {
         const cue = Math.round(start * 100);
+        // Keep the source row starts and weight each split by its melody length.
+        if (natural && [9653, 10417, 11021].includes(cue)) {
+          const ratio = cue === 10417 ? 6 / 14 : 8 / 18;
+          return stamp(start + j * (end - start) * ratio) + line;
+        }
+        // Three changes after the tap. Hold the last line through the phone turn.
+        if (v16 && (cue === 10417 || cue === 11021)) {
+          const times = cue === 10417 ? [102.55, 104.22] : [105.89, 109.25];
+          return stamp(times[j]) + line;
+        }
         const at =
           cue === 10417
             ? 102.55 + 1.25 * j
@@ -46,8 +56,11 @@ function demoLyrics(source) {
     })
     .join("\n");
 }
-export async function capture(app, source, work) {
-  const song = { ...source, syncedLyrics: demoLyrics(source.syncedLyrics) };
+export async function capture(app, source, work, v16 = false, natural = false) {
+  const song = {
+    ...source,
+    syncedLyrics: demoLyrics(source.syncedLyrics, v16, natural),
+  };
   const browser = await chromium.launch({
     channel: "chrome",
     args: ["--force-device-scale-factor=3", "--window-size=480,900"],
@@ -141,6 +154,11 @@ export async function capture(app, source, work) {
     };
     const session = await page.context().newCDPSession(page);
     const frames = [];
+    const movements = natural
+      ? [4.45, 7.04, 10.49]
+      : v16
+        ? [1.95, 3.62, 5.29]
+        : [1.95, 3.2, 4.45, 5.7];
     let start;
     session.on("Page.screencastFrame", (e) => {
       session
@@ -152,7 +170,7 @@ export async function capture(app, source, work) {
       // Preserve every frame during movements and sample the idle player at 10 fps.
       if (
         t > 0.85 &&
-        ![1.95, 3.2, 4.45, 5.7].some((c) => Math.abs(t - c) < 0.6) &&
+        !movements.some((c) => Math.abs(t - c) < 0.6) &&
         t - frames.at(-1) < 0.095
       )
         return;
@@ -173,9 +191,9 @@ export async function capture(app, source, work) {
     await page.screenshot({ path: join(work, "still.png") });
     start = Date.now() / 1000;
     await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-    await page.waitForTimeout(8200);
+    await page.waitForTimeout(natural ? 15200 : 8200);
     await session.send("Page.stopScreencast");
-    if (!frames.length || frames.at(-1) < 7.7)
+    if (!frames.length || frames.at(-1) < (natural ? 14.7 : 7.7))
       throw Error("Incomplete lyric recording");
     const { width, height } = await sharp(join(work, "f0.jpg")).metadata();
     if (width !== 1179 || height !== 2298)
