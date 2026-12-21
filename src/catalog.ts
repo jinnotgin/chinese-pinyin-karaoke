@@ -14,14 +14,14 @@ export interface Song {
   albumName?: string
 }
 export const picks: Song[] = [
-  {
-    id: 38710735,
-    trackName: '屋頂',
-    artistName: '周杰倫、溫嵐',
-    duration: 319,
-  },
   { id: 6126400, trackName: '童話', artistName: '光良', duration: 245 },
   { id: 7900194, trackName: '後來', artistName: '劉若英', duration: 341 },
+  {
+    id: 25604030,
+    trackName: '屋頂',
+    artistName: '吳宗憲、溫嵐',
+    duration: 322,
+  },
   {
     id: 27370310,
     trackName: '最長的電影',

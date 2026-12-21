@@ -49,6 +49,18 @@ it('orders repeated tags, respects offset, blank breaks and boundaries', () => {
     -1, 0, 0, 1, 2,
   ])
 })
+it('moves duet singer tags out of the lyric text', () => {
+  expect(
+    parseLrc('[00:01][周]半夜\n[00:02]【合】 擁抱\n[00:03](愛你)'),
+  ).toEqual([
+    { at: 1, text: '半夜', singer: '周' },
+    { at: 2, text: '擁抱', singer: '合' },
+    { at: 3, text: '(愛你)' },
+  ])
+  expect(estimate('[嵐]睡夢中', 10)).toEqual([
+    { at: 0, text: '睡夢中', singer: '嵐' },
+  ])
+})
 it('cues the first and following lyrics without changing timestamps', () => {
   const lines = parseLrc('[00:16]A\n[00:20]B')
   expect(current(lines, 15.49, 0.5)).toBe(-1)

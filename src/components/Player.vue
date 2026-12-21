@@ -18,6 +18,7 @@ import {
   Check,
 } from '@lucide/vue'
 import { prefs, display } from '../preferences'
+import { simplify } from '../chinese'
 import Versions from './Versions.vue'
 import Cover from './Cover.vue'
 import { read, save, time, type Song } from '../catalog'
@@ -46,6 +47,43 @@ watch(
   },
 )
 const track = computed(() => timeline(song))
+// Pastel voices read on every theme's dark backdrop.
+const palette = ['#8fd0ff', '#ffa8c8', '#ffd47e', '#b9f2a1']
+const voices = computed(() => {
+  const credited = (song.artistName || '')
+    .split(/\s*(?:[,，、&/]|\bfeat\.?|\bft\.?)\s*/i)
+    .filter(Boolean)
+  const tags = [...new Set(track.value.lines.flatMap((l) => l.singer ?? []))]
+  const result: Record<string, { name: string; style: string }> = {}
+  const solo: string[] = []
+  for (const tag of tags.filter((t) => !/^合/.test(t))) {
+    const color = palette[solo.length % palette.length]
+    solo.push(color)
+    result[tag] = {
+      name: credited.find((n) => simplify(n).includes(simplify(tag))) ?? tag,
+      style: `--voice: ${color}; --voice-bar: ${color}`,
+    }
+  }
+  // Duet tags blend the solo voices.
+  for (const tag of tags.filter((t) => /^合/.test(t)))
+    result[tag] = {
+      name: tag === '合' ? '合唱' : tag,
+      style:
+        solo.length > 1
+          ? `--voice: linear-gradient(90deg, ${solo.join(', ')}); --voice-bar: linear-gradient(${solo.join(', ')})`
+          : `--voice: ${palette[0]}; --voice-bar: ${palette[0]}`,
+    }
+  return result
+})
+// Untagged lines continue the last singer's part.
+const parts = computed(() => {
+  let voice: string | undefined
+  return track.value.lines.map((line) => {
+    // A blank break ends the part. Later lyrics are tagged again.
+    voice = line.singer ?? (line.text ? voice : undefined)
+    return line.text ? voice : undefined
+  })
+})
 const position = ref(0),
   running = ref(false),
   detached = ref(false)
@@ -363,6 +401,7 @@ function toggleEditing() {
       :class="{
         'pinyin-only': prefs.layout === 'py',
         'chinese-first': prefs.chineseFirst && prefs.layout === 'both',
+        voiced: Object.keys(voices).length,
       }"
       ref="scroll"
       @wheel="detached = true"
@@ -376,6 +415,17 @@ function toggleEditing() {
         :class="{ active: i === index, past: i < index }"
         @click="!editing && sync(line.at)"
       >
+        <span
+          v-if="parts[i]"
+          class="voice"
+          :style="voices[parts[i]].style"
+        ></span>
+        <span
+          v-if="line.singer"
+          class="singer"
+          :style="voices[line.singer].style"
+          ><span>{{ display(voices[line.singer].name) }}</span></span
+        >
         <template v-if="phrases[i] && line.text">
           <span
             v-for="phrase in phrases[i]"
@@ -696,6 +746,7 @@ function toggleEditing() {
   align-items: flex-start;
 }
 .lyrics button {
+  position: relative;
   width: 100%;
   padding: calc(var(--line-gap) / 2) 0;
   font-size: var(--size);
@@ -736,6 +787,43 @@ function toggleEditing() {
 .lyrics .active {
   color: var(--accent);
   text-shadow: 0 0 32px color-mix(in srgb, var(--accent) 20%, transparent);
+}
+/* Duets: a singer chip where each part starts. The chip hangs left of a
+   zero-width anchor, so the lyric stays centred. */
+.voiced button {
+  padding-inline: 76px;
+}
+.singer {
+  position: relative;
+  align-self: stretch;
+  width: 0;
+  /* Cancel the column gap after the anchor. */
+  margin-right: -0.55em;
+  opacity: 0.7;
+  transition: opacity 0.25s;
+}
+.singer span {
+  position: absolute;
+  top: 50%;
+  right: 0.5em;
+  transform: translateY(-50%);
+  white-space: nowrap;
+  padding: 0.32em 0.7em;
+  border-radius: 999px;
+  background: var(--voice);
+  color: #17121f;
+  font-size: max(11px, 0.42em);
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: 0.04em;
+  text-shadow: none;
+}
+.active .singer,
+.active .voice {
+  opacity: 1;
+}
+.voice {
+  display: none;
 }
 .editable {
   text-decoration: underline;
@@ -822,6 +910,25 @@ label input[type='range'] {
   }
   .lyrics {
     --line-gap: 28px;
+  }
+  /* Phones keep the width for lyrics: a full-height edge bar per line. */
+  .voiced button {
+    padding-inline: 14px;
+  }
+  .singer {
+    display: none;
+  }
+  .voice {
+    display: block;
+    position: absolute;
+    top: calc(var(--line-gap) / 2);
+    bottom: calc(var(--line-gap) / 2);
+    left: 0;
+    width: 3px;
+    border-radius: 2px;
+    background: var(--voice-bar);
+    opacity: 0.5;
+    transition: opacity 0.25s;
   }
 }
 @media (max-height: 500px) {

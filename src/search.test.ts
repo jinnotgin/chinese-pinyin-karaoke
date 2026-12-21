@@ -28,7 +28,8 @@ it.each([
   expect(lookupCatalog(q)[0]?.known?.id).toBe(10662462)
 })
 it('uses known duets and stage names', () => {
-  expect(lookupCatalog('Wu ding')[0].known?.id).toBe(35821409)
+  expect(lookupCatalog('Wu ding')[0].known?.id).toBe(25604030)
+  expect(lookupCatalog('Jacky Wu 屋顶')[0].credit).toBe('吴宗宪、温岚')
   expect(lookupCatalog('Jj Lin')[0].known?.id).toBe(32247725)
   expect(lookupCatalog('Jj Lin').length).toBeGreaterThan(100)
   expect(lookupCatalog('G.E.M. 泡沫')[0].known?.id).toBe(28365641)

@@ -1,5 +1,13 @@
 import type { Song } from './catalog'
-export type Line = { at: number; text: string }
+export type Line = { at: number; text: string; singer?: string }
+// Duet lyrics mark parts with a leading tag such as [周] or 【合】.
+// Parentheses usually hold backing vocals, so they stay in the lyric.
+export function splitSinger(raw: string) {
+  const tag = raw.match(/^[[【]\s*(\p{Script=Han}{1,4})\s*[\]】]\s*/u)
+  return tag
+    ? { text: raw.slice(tag[0].length), singer: tag[1] }
+    : { text: raw }
+}
 export type Token = { char: string; cn: string; tw: string; py: string }
 // Keep source indices stable for saved pronunciation edits.
 export function lyricPhrases(tokens: Token[]) {
@@ -34,7 +42,10 @@ export function parseLrc(lrc: string) {
       .replace(/<\d+:\d+(?:\.\d+)?>/g, '')
       .trim()
     for (const [, m, s] of raw.matchAll(stamp)) {
-      lines.push({ at: Math.max(0, Number(m) * 60 + Number(s) - offset), text })
+      lines.push({
+        at: Math.max(0, Number(m) * 60 + Number(s) - offset),
+        ...splitSinger(text),
+      })
     }
   }
   return lines.sort((a, b) => a.at - b.at)
@@ -44,15 +55,16 @@ export function estimate(plain: string, duration: number) {
     .split(/\r?\n/)
     .map((t) => t.trim())
     .filter(Boolean)
-  const weights = texts.map((t) =>
+    .map(splitSinger)
+  const weights = texts.map(({ text: t }) =>
     Math.max(2, t.match(/\p{Script=Han}|[\p{Script=Latin}\d]+/gu)?.length ?? 0),
   )
   const total = weights.reduce((a, b) => a + b, 0)
   let elapsed = 0
-  return texts.map((text, i) => {
+  return texts.map((line, i) => {
     const at = (duration * elapsed) / total
     elapsed += weights[i]
-    return { text, at }
+    return { ...line, at }
   })
 }
 export function lyricsMeta(song: Pick<Song, 'syncedLyrics' | 'plainLyrics'>) {
